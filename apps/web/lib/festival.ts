@@ -24,7 +24,16 @@ export type OnlineOrderStatus =
   | "expirado"
   | "cancelado"
   | "pago_sem_estoque"
-  | "devolvido";
+  | "devolvido"
+  | "a_pagar"; // paga no balcão ao retirar
+
+// Como o cliente paga o pedido feito pelo site.
+export type PayMethod = "pix" | "cartao" | "local";
+export const PAY_METHOD_LABELS: Record<PayMethod, string> = {
+  pix: "Pix agora",
+  cartao: "Cartão (Mercado Pago)",
+  local: "Pagar na retirada",
+};
 
 export const CREDIT_ID = "_fatia";
 export type OnlineMode = "quantidade" | "sabor";
@@ -45,6 +54,8 @@ export interface FestivalOnlineOrder {
   test_mode: boolean;
   picks?: FestivalSaleLine[];
   refunded_at?: string | null;
+  payment?: PayMethod;
+  pickup?: string;
 }
 
 export interface FestivalSaleLine {
@@ -77,6 +88,7 @@ export interface FestivalState {
   status: FestivalStatus;
   counter_reserve_pct: number;
   max_per_order: number;
+  pay_methods?: PayMethod[];
   items: FestivalItem[];
   sales: FestivalSale[];
   updated_at: string | null;
@@ -100,6 +112,8 @@ export interface PublicFestivalLive {
   slice_price?: number;
   credits_available?: number;
   max_per_order: number;
+  pay_methods?: PayMethod[];
+  pickup_options?: string[];
   updated_at: string | null;
 }
 
@@ -119,10 +133,13 @@ export interface PublicFestivalOrder {
   test_mode: boolean;
   picks?: FestivalSaleLine[];
   date: string;
+  payment?: PayMethod;
+  pickup?: string;
+  checkout_url?: string;
 }
 
 export interface RedeemResult {
-  result: "entregar" | "escolher" | "ja_retirado" | "nao_pago" | "nao_encontrado" | "sem_estoque" | "devolvido";
+  result: "entregar" | "escolher" | "ja_retirado" | "nao_pago" | "nao_encontrado" | "sem_estoque" | "devolvido" | "cobrar";
   message: string;
   order: FestivalOnlineOrder | null;
   state: FestivalState | null;
@@ -159,7 +176,14 @@ const publicOrderPath = (slug: string) => `/api/v1/public/stores/${encodeURIComp
 
 export function createFestivalOrder(
   slug: string,
-  body: { name: string; phone: string; lines: { item_id: string; qty: number }[] }
+  body: {
+    name: string;
+    phone: string;
+    lines: { item_id: string; qty: number }[];
+    payment?: PayMethod;
+    pickup?: string;
+    return_url?: string; // ticket para voltar do cartão; o servidor troca {token}
+  }
 ): Promise<PublicFestivalOrder> {
   return apiFetch<PublicFestivalOrder>(publicOrderPath(slug), { method: "POST", body: JSON.stringify(body) });
 }

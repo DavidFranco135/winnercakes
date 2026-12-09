@@ -8,6 +8,7 @@ import { apiFetch, ApiError } from "@/lib/api-client";
 import { formatCurrency, formatDate } from "@/lib/format";
 import type { Customer, Order, Product } from "@/lib/types";
 import { AppShell } from "@/components/AppShell";
+import { ContactsImport } from "@/components/ContactsImport";
 import { BirthdaysCard, useBirthdays } from "@/components/BirthdaysCard";
 import { SearchInput } from "@/components/SearchInput";
 import { matchesSearch } from "@/lib/search";
@@ -224,6 +225,8 @@ export default function ClientesPage() {
         {!showForm && <BirthdaysCard list={birthdays} showLink={false} />}
 
         {!showForm && <SignupLinkCard />}
+
+        {!showForm && <ContactsImport customers={customers} orgPath={orgPath} accessToken={accessToken} onDone={load} />}
 
         <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
           <SearchInput

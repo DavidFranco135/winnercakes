@@ -155,3 +155,108 @@ def refund_order(token: str, order_id: str) -> None:
         raise PaymentProviderError(
             f"Mercado Pago recusou a devolução ({res.status_code}){suffix}."
         )
+
+
+# ---------------------------------------------------------------------------
+# Cartão: página de pagamento do Mercado Pago (Checkout Pro). O cliente paga lá
+# (cartão ou Pix) e volta para o ticket; o "pago" vem da busca do pagamento
+# pela referência do pedido, nunca do retorno do navegador.
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class Checkout:
+    id: str
+    url: str
+
+
+def create_checkout(
+    token: str,
+    *,
+    reference: str,
+    amount: float,
+    title: str,
+    return_url: str,
+    expires_at: str,
+    idempotency_key: str,
+    test_mode: bool,
+) -> Checkout:
+    body: dict = {
+        "items": [
+            {"title": title[:120], "quantity": 1, "unit_price": round(amount, 2), "currency_id": "BRL"}
+        ],
+        "external_reference": reference,
+        "expires": True,
+        "date_of_expiration": expires_at,
+        "payment_methods": {"installments": 1},
+        "statement_descriptor": "WINNERCAKES",
+    }
+    if return_url:
+        body["back_urls"] = {"success": return_url, "pending": return_url, "failure": return_url}
+        body["auto_return"] = "approved"
+    try:
+        res = requests.post(
+            f"{_BASE}/checkout/preferences",
+            json=body,
+            headers=_headers(token, idempotency_key),
+            timeout=_TIMEOUT,
+        )
+    except requests.RequestException as exc:
+        raise PaymentProviderError("Não foi possível falar com o Mercado Pago.") from exc
+    if res.status_code >= 300:
+        raise PaymentProviderError(f"Mercado Pago recusou o pagamento ({res.status_code}).")
+    data = res.json()
+    url = data.get("sandbox_init_point") if test_mode else data.get("init_point")
+    return Checkout(id=str(data.get("id", "")), url=str(url or data.get("init_point") or ""))
+
+
+@dataclass
+class PaymentFound:
+    id: str
+    status: str
+    amount: float
+
+    @property
+    def paid(self) -> bool:
+        return self.status == "approved"
+
+
+def find_payment(token: str, reference: str) -> PaymentFound | None:
+    """O pagamento aprovado (ou o mais recente) do pedido, pela referência."""
+    try:
+        res = requests.get(
+            f"{_BASE}/v1/payments/search",
+            params={"external_reference": reference, "sort": "date_created", "criteria": "desc"},
+            headers=_headers(token),
+            timeout=_TIMEOUT,
+        )
+    except requests.RequestException as exc:
+        raise PaymentProviderError("Não foi possível falar com o Mercado Pago.") from exc
+    if res.status_code >= 300:
+        raise PaymentProviderError(f"Mercado Pago não respondeu ({res.status_code}).")
+    results = res.json().get("results") or []
+    found = [
+        PaymentFound(
+            id=str(r.get("id", "")),
+            status=str(r.get("status", "")),
+            amount=float(r.get("transaction_amount") or 0),
+        )
+        for r in results
+        if str(r.get("external_reference", "")) == reference
+    ]
+    return next((p for p in found if p.paid), found[0] if found else None)
+
+
+def refund_payment(token: str, payment_id: str) -> None:
+    """Devolução total de um pagamento (cartão)."""
+    try:
+        res = requests.post(
+            f"{_BASE}/v1/payments/{payment_id}/refunds",
+            json={},
+            headers=_headers(token, f"refund-{payment_id}"),
+            timeout=_TIMEOUT,
+        )
+    except requests.RequestException as exc:
+        raise PaymentProviderError("Não foi possível falar com o Mercado Pago.") from exc
+    if res.status_code >= 300:
+        raise PaymentProviderError(f"Mercado Pago recusou a devolução ({res.status_code}).")

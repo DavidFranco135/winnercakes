@@ -405,3 +405,101 @@ def test_staff_can_pause_online(client: TestClient, online):
     assert r.status_code == 200 and r.json()["online_enabled"] is False
     live = client.get(f"/api/v1/public/stores/{online['slug']}/festival-live").json()["live"]
     assert live["online_enabled"] is False
+
+
+# ------------------- retirada: pagar no local ou com cartão -------------------
+
+def test_pay_at_pickup_does_not_hold_and_counter_charges(client: TestClient, online):
+    slug, base, headers, org = online["slug"], online["base"], online["headers"], online["org"]
+    # Locais da loja: o festival de hoje e um ponto de retirada.
+    store = client.get(f"/api/v1/organizations/{org}/store", headers=headers).json()["settings"]
+    store["festivals"] = [{"date": "2026-12-05", "place": "Festival Nova Cidade - SG", "time": "13h"}]
+    store["locations"] = [
+        {"name": "Festival Nova Cidade - SG", "address": "José Correia Lima, 66"},
+        {"name": "Retirada de encomendas", "address": "Alberto Coupey, 239 – Mutondo"},
+    ]
+    assert client.put(f"/api/v1/organizations/{org}/store", json=store, headers=headers).status_code == 200
+    client.put(base, json=_config(
+        [{"id": "red", "flavor": "Red Velvet", "price": 14, "slices_total": 10}],
+        online_enabled=True, online_mode="sabor", pay_methods=["pix", "cartao", "local"],
+    ), headers=headers)
+
+    live = client.get(f"/api/v1/public/stores/{slug}/festival-live").json()["live"]
+    assert live["pay_methods"] == ["pix", "cartao", "local"]
+    assert live["pickup_options"] == [
+        "Festival Nova Cidade - SG – José Correia Lima, 66",
+        "Retirada de encomendas – Alberto Coupey, 239 – Mutondo",
+    ]
+
+    def order(payment, pickup, phone="21911112222"):
+        return client.post(f"/api/v1/public/stores/{slug}/festival-orders", json={
+            "name": "Bia", "phone": phone, "lines": [{"item_id": "red", "qty": 2}],
+            "payment": payment, "pickup": pickup,
+        })
+
+    # Mais de um local: precisa escolher.
+    assert order("local", "").status_code == 409
+    r = order("local", live["pickup_options"][1])
+    assert r.status_code == 200, r.text
+    o = r.json()
+    assert o["status"] == "a_pagar" and o["pix_code"] == "" and o["pickup"].startswith("Retirada")
+    # Não segura fatias.
+    festival_use_cases._public_cache.clear()
+    live = client.get(f"/api/v1/public/stores/{slug}/festival-live").json()["live"]
+    assert live["items"][0]["remaining"] == 10
+    # Mesmo telefone com pedido a pagar em aberto: recusa outro.
+    assert order("local", live["pickup_options"][0]).status_code == 409
+
+    r = client.post(f"{base}/redeem", json={"code": o["token"]}, headers=headers).json()
+    assert r["result"] == "cobrar" and "R$ 28,00" in r["message"]
+    r = client.post(f"{base}/redeem", json={"code": o["token"]}, headers=headers).json()
+    assert r["result"] == "ja_retirado"
+
+    # Forma de pagamento desligada é recusada.
+    client.put(base, json=_config(
+        [{"id": "red", "flavor": "Red Velvet", "price": 14, "slices_total": 10}],
+        online_enabled=True, online_mode="sabor", pay_methods=["local"],
+    ), headers=headers)
+    assert order("pix", live["pickup_options"][0], phone="21933334444").status_code == 409
+
+
+def test_card_checkout_paid_by_reference(client: TestClient, online, monkeypatch):
+    from src.infrastructure import mercadopago
+
+    slug, base, headers = online["slug"], online["base"], online["headers"]
+    client.put(base, json=_config(
+        [{"id": "red", "flavor": "Red Velvet", "price": 14, "slices_total": 10}],
+        online_enabled=True, online_mode="sabor", pay_methods=["cartao"],
+    ), headers=headers)
+    calls: dict = {}
+
+    def create_checkout(token, *, reference, amount, return_url, **kw):
+        calls.update(reference=reference, amount=amount, return_url=return_url)
+        return mercadopago.Checkout(id="PREF1", url="https://mp/checkout")
+
+    paid: dict = {}
+    monkeypatch.setattr(mercadopago, "create_checkout", create_checkout)
+    monkeypatch.setattr(
+        mercadopago, "find_payment",
+        lambda token, ref: mercadopago.PaymentFound(id="PAY9", status="approved", amount=28.0) if paid else None,
+    )
+    refunds = []
+    monkeypatch.setattr(mercadopago, "refund_payment", lambda token, pid: refunds.append(pid))
+
+    r = client.post(f"/api/v1/public/stores/{slug}/festival-orders", json={
+        "name": "Caio", "phone": "21955556666", "lines": [{"item_id": "red", "qty": 2}],
+        "payment": "cartao", "return_url": "https://winnercakes.pages.dev/pedido?t={token}",
+    })
+    assert r.status_code == 200, r.text
+    o = r.json()
+    assert o["status"] == "aguardando" and o["checkout_url"] == "https://mp/checkout"
+    assert calls["amount"] == 28.0 and calls["return_url"].endswith(o["token"])
+
+    paid["yes"] = True
+    view = client.get(f"/api/v1/public/stores/{slug}/festival-orders/{o['token']}").json()
+    assert view["status"] == "pago" and view["checkout_url"] == ""
+    state = client.get(base, headers=headers).json()
+    order_id = next(x["id"] for x in state["orders"] if x["token"] == o["token"])
+    r = client.post(f"{base}/orders/{order_id}/refund", headers=headers)
+    assert r.status_code == 200, r.text
+    assert refunds == ["PAY9"]

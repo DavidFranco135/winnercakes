@@ -64,6 +64,31 @@ def _now_iso() -> str:
 
 
 HOLD_MINUTES = 15
+HOLD_MINUTES_CARD = 20  # a página do cartão leva mais tempo que o Pix
+
+
+def _pickup_options(org, day: str) -> list[str]:
+    """Onde o cliente pode retirar: o(s) local(is) do festival de hoje e os
+    pontos de retirada cadastrados em Minha Loja → Locais (nome com "retirada")."""
+    settings = _load_settings(org.settings)
+    address = {loc.name.strip(): loc.address.strip() for loc in settings.locations}
+    options: list[str] = []
+    for f in settings.festivals:
+        place = f.place.strip()
+        if f.date == day and place:
+            label = f"{place} – {address[place]}" if address.get(place) else place
+            if label not in options:
+                options.append(label)
+    for loc in settings.locations:
+        if "retirada" in loc.name.lower():
+            label = f"{loc.name.strip()} – {loc.address.strip()}" if loc.address.strip() else loc.name.strip()
+            if label not in options:
+                options.append(label)
+    return options
+
+
+def _allowed_methods(state: FestivalLiveState, mp_ok: bool) -> list[str]:
+    return [m for m in state.pay_methods if m == "local" or mp_ok]
 
 
 def _held(state: FestivalLiveState, now: datetime | None = None) -> dict[str, int]:
@@ -227,6 +252,8 @@ def save_config(
         state.status = config.status
         state.counter_reserve_pct = config.counter_reserve_pct
         state.max_per_order = config.max_per_order
+        methods = [m for m in ("pix", "cartao", "local") if m in config.pay_methods]
+        state.pay_methods = methods or ["pix"]
 
     return _mutate(db, organization_id, day, change)
 
@@ -328,8 +355,11 @@ def get_public_live(db: Session, *, slug: str) -> PublicFestivalLiveResponse:
     live = None
     if state is not None and state.public_enabled:
         held = _held(state)
-        online = state.online_enabled and state.status == "aberto" and _mp_configured(db, org_id)
+        methods = _allowed_methods(state, _mp_configured(db, org_id))
+        online = state.online_enabled and state.status == "aberto" and bool(methods)
         live = PublicFestivalLive(
+            pay_methods=methods if online else [],
+            pickup_options=_pickup_options(org, day) if online else [],
             date=day,
             status=state.status,
             updated_at=state.updated_at,
@@ -459,6 +489,9 @@ def _public_view(day: str, o: FestivalOnlineOrder) -> PublicFestivalOrder:
         test_mode=o.test_mode,
         picks=o.picks,
         date=day,
+        payment=o.payment,
+        pickup=o.pickup,
+        checkout_url=o.checkout_url if o.status == "aguardando" else "",
     )
 
 
@@ -466,14 +499,37 @@ def _digits(phone: str) -> str:
     return re.sub(r"\D", "", phone)
 
 
+_RETURN_RE = re.compile(r"^https://[a-z0-9.-]+(:\d+)?/[^\s]*$", re.IGNORECASE)
+
+
+def _safe_return(url: str, token: str) -> str:
+    """Endereço do ticket no site para voltar do cartão. Só https; o token do
+    pedido entra no lugar de {token}."""
+    url = (url or "").strip()
+    if not _RETURN_RE.match(url) or "{token}" not in url:
+        return ""
+    return url.replace("{token}", token)
+
+
 def create_online_order(
     db: Session, *, slug: str, payload: FestivalOrderCreate, client_key: str
 ) -> PublicFestivalOrder:
     org, org_id = _org_for_slug(db, slug)
     mp = _mp_settings(db, org_id)
-    if not mp.get("access_token"):
-        raise FestivalOrderError("A venda pelo celular não está ligada.")
+    payment = payload.payment
+    if payment != "local" and not mp.get("access_token"):
+        raise FestivalOrderError("O pagamento pelo site não está ligado. Escolha pagar na retirada.")
     _check_rate(f"{slug}:{client_key}")
+    pickups = _pickup_options(org, today_brt())
+    pickup = " ".join(payload.pickup.split())
+    if pickups:
+        if pickup not in pickups:
+            if len(pickups) == 1:
+                pickup = pickups[0]
+            else:
+                raise FestivalOrderError("Escolha onde você vai retirar o pedido.")
+    else:
+        pickup = ""
     day = today_brt()
     phone = _digits(payload.phone)
     if len(phone) < 10:
@@ -487,13 +543,20 @@ def create_online_order(
 
     def change(state: FestivalLiveState) -> None:
         if not (state.online_enabled and state.status == "aberto"):
-            raise FestivalOrderError("A venda pelo celular está fechada agora.")
+            raise FestivalOrderError("Os pedidos pelo site estão fechados agora.")
+        if payment not in _allowed_methods(state, bool(mp.get("access_token"))):
+            raise FestivalOrderError("Essa forma de pagamento não está disponível agora.")
         now = datetime.now(UTC)
         moment = now.isoformat()
         for o in state.orders:
             if o.phone == phone and o.status == "aguardando" and o.hold_until > moment:
                 raise FestivalOrderError(
-                    "Você já tem um pedido esperando o Pix. Pague ou cancele ele primeiro."
+                    "Você já tem um pedido esperando o pagamento. Pague ou cancele ele primeiro."
+                )
+            if o.phone == phone and o.status == "a_pagar":
+                raise FestivalOrderError(
+                    f"Você já tem o pedido {o.code} para pagar na retirada. "
+                    "Retire ou cancele ele antes de fazer outro."
                 )
         items = {i.id: i for i in state.items}
         by_quantity = state.online_mode == "quantidade"
@@ -550,6 +613,7 @@ def create_online_order(
         if total <= 0:
             raise FestivalOrderError("Esses sabores estão sem preço. Peça no balcão.")
         state.order_seq += 1
+        hold = {"pix": HOLD_MINUTES, "cartao": HOLD_MINUTES_CARD}.get(payment, 0)
         order = FestivalOnlineOrder(
             id=order_id,
             token=token,
@@ -558,15 +622,49 @@ def create_online_order(
             phone=phone,
             lines=lines,
             total=total,
+            # Pagar na retirada não segura fatias: o cliente escolhe/troca no balcão.
+            status="a_pagar" if payment == "local" else "aguardando",
             created_at=moment,
-            hold_until=(now + timedelta(minutes=HOLD_MINUTES)).isoformat(),
+            hold_until=(now + timedelta(minutes=hold)).isoformat(),
             test_mode=test_mode,
+            payment=payment,
+            pickup=pickup,
         )
         state.orders.append(order)
         created["order"] = order
 
     _mutate(db, org_id, day, change)
+    _public_cache.clear()
     order: FestivalOnlineOrder = created["order"]
+    if payment == "local":
+        return _public_view(day, order)
+
+    if payment == "cartao":
+        try:
+            checkout = mercadopago.create_checkout(
+                mp["access_token"],
+                reference=order.id,
+                amount=order.total,
+                title=f"{org.name} - Pedido {order.code}",
+                return_url=_safe_return(payload.return_url, token),
+                expires_at=datetime.fromisoformat(order.hold_until).astimezone(_BRT).isoformat(
+                    timespec="milliseconds"
+                ),
+                idempotency_key=order.id,
+                test_mode=test_mode,
+            )
+        except PaymentProviderError:
+            _mutate(db, org_id, day, lambda st: _set_status(st, order.id, "cancelado"))
+            raise
+
+        def attach_card(state: FestivalLiveState) -> None:
+            for o in state.orders:
+                if o.id == order.id:
+                    o.checkout_url = checkout.url
+                    created["order"] = o
+
+        _mutate(db, org_id, day, attach_card)
+        return _public_view(day, created["order"])
 
     try:
         charge = mercadopago.create_pix(
@@ -632,7 +730,9 @@ def _apply_paid(state: FestivalLiveState, order: FestivalOnlineOrder) -> None:
 
 def _sync_order(db: Session, org_id: UUID, day: str, order: FestivalOnlineOrder, *, force=False):
     """Pergunta ao Mercado Pago se o Pix caiu. Devolve o pedido atualizado."""
-    if order.status not in ("aguardando", "expirado") or not order.mp_order_id:
+    if order.status not in ("aguardando", "expirado") or order.payment == "local":
+        return order
+    if order.payment == "pix" and not order.mp_order_id:
         return order
     key = f"{org_id}:{order.id}"
     if not force and time.monotonic() - _last_sync.get(key, 0) < _SYNC_EVERY_SECONDS:
@@ -641,6 +741,27 @@ def _sync_order(db: Session, org_id: UUID, day: str, order: FestivalOnlineOrder,
     mp = _mp_settings(db, org_id)
     if not mp.get("access_token"):
         return order
+    if order.payment == "cartao":
+        try:
+            found = mercadopago.find_payment(mp["access_token"], order.id)
+        except PaymentProviderError:
+            return order
+        card: dict = {"order": order}
+
+        def change_card(state: FestivalLiveState) -> None:
+            for o in state.orders:
+                if o.id != order.id:
+                    continue
+                if found and found.paid and abs(found.amount - o.total) < 0.01:
+                    if o.status in ("aguardando", "expirado"):
+                        o.mp_payment_id = found.id
+                        _apply_paid(state, o)
+                card["order"] = o
+
+        if found and found.paid:
+            _mutate(db, org_id, day, change_card)
+            _public_cache.clear()
+        return card["order"]
     try:
         remote = mercadopago.get_order(mp["access_token"], order.mp_order_id)
     except PaymentProviderError:
@@ -682,12 +803,21 @@ def cancel_public_order(db: Session, *, slug: str, token: str) -> PublicFestival
     order = _find_by_token(state, token) if state else None
     if order is None:
         raise FestivalOrderError("Pedido não encontrado.")
+    if order.status == "a_pagar":
+        def cancel_local(st: FestivalLiveState) -> None:
+            for o in st.orders:
+                if o.id == order.id and o.status == "a_pagar":
+                    o.status = "cancelado"
+
+        _mutate(db, org_id, day, cancel_local)
+        order.status = "cancelado"
+        return _public_view(day, order)
     order = _sync_order(db, org_id, day, order, force=True)
     if order.status != "aguardando":
         return _public_view(day, order)
     _mutate(db, org_id, day, lambda st: _set_status(st, order.id, "cancelado"))
     mp = _mp_settings(db, org_id)
-    if order.mp_order_id and mp.get("access_token"):
+    if order.payment == "pix" and order.mp_order_id and mp.get("access_token"):
         mercadopago.cancel_order(mp["access_token"], order.mp_order_id)
     order.status = "cancelado"
     return _public_view(day, order)
@@ -701,7 +831,8 @@ def sync_pending(db: Session, *, organization_id: UUID, day: str) -> None:
         return
     limit = (datetime.now(UTC) - timedelta(minutes=45)).isoformat()
     for o in state.orders:
-        if o.status in ("aguardando", "expirado") and o.mp_order_id and o.created_at > limit:
+        pending = o.mp_order_id or o.payment == "cartao"
+        if o.status in ("aguardando", "expirado") and pending and o.created_at > limit:
             _sync_order(db, organization_id, day, o)
 
 
@@ -744,6 +875,11 @@ def redeem(
             o.status = "retirado"
             o.redeemed_at = _now_iso()
             outcome["result"] = "entregar"
+        elif o.status == "a_pagar":
+            # Paga no balcão: o caixa registra a venda normal e entrega.
+            o.status = "retirado"
+            o.redeemed_at = _now_iso()
+            outcome["result"] = "cobrar"
         elif o.status == "retirado":
             outcome["result"] = "ja_retirado"
         elif o.status == "pago_sem_estoque":
@@ -767,6 +903,10 @@ def redeem(
         "ja_retirado": f"JÁ RETIRADO às {_hhmm(o.redeemed_at)}",
         "sem_estoque": "Pago, mas a fatia acabou antes da confirmação: devolva o Pix.",
         "nao_pago": "Ainda não pago — não entregar.",
+        "cobrar": (
+            f"PAGAR NA RETIRADA: R$ {o.total:.2f}".replace(".", ",")
+            + f" — cobre no caixa (registre a venda) e entregue para {o.name}"
+        ),
     }
     return FestivalRedeemResult(result=result, message=messages[result], order=o, state=new_state)
 
@@ -818,9 +958,14 @@ def refund_order(
             else "Só dá para devolver pedido pago e ainda não retirado."
         )
     mp = _mp_settings(db, organization_id)
-    if not mp.get("access_token") or not order.mp_order_id:
-        raise PaymentProviderError("Mercado Pago não configurado.")
-    mercadopago.refund_order(mp["access_token"], order.mp_order_id)
+    if order.payment == "cartao":
+        if not mp.get("access_token") or not order.mp_payment_id:
+            raise PaymentProviderError("Mercado Pago não configurado.")
+        mercadopago.refund_payment(mp["access_token"], order.mp_payment_id)
+    else:
+        if not mp.get("access_token") or not order.mp_order_id:
+            raise PaymentProviderError("Mercado Pago não configurado.")
+        mercadopago.refund_order(mp["access_token"], order.mp_order_id)
 
     def change(st: FestivalLiveState) -> None:
         o = next(x for x in st.orders if x.id == order_id)

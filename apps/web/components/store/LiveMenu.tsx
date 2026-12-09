@@ -14,8 +14,10 @@ import {
   saveTicket,
   savedTickets,
   ticketHref,
+  type PayMethod,
   type PublicFestivalLive,
   type SavedTicket,
+  PAY_METHOD_LABELS,
 } from "@/lib/festival";
 import { formatBRL } from "@/lib/store";
 import { IMG_WIDTH, imgSrc } from "@/lib/img";
@@ -76,6 +78,15 @@ export function LiveMenu({ live, slug }: { live: PublicFestivalLive | null; slug
   const sliceCount = lines.reduce((s, [id, q]) => s + (kindOf(id) === "fatia" ? q : 0), 0);
   const total = lines.reduce((s, [id, q]) => s + q * priceOf(id), 0);
   const maxTotal = live?.max_per_order ?? 6;
+  const methods = (live?.pay_methods?.length ? live.pay_methods : ["pix"]) as PayMethod[];
+  const payLocalOnly = methods.length === 1 && methods[0] === "local";
+  const pickupOptions = live?.pickup_options ?? [];
+  const pickupHint =
+    pickupOptions.length > 1
+      ? " no festival ou no ponto de retirada"
+      : pickupOptions.length === 1
+        ? ` em ${pickupOptions[0].split(" – ")[0]}`
+        : "";
 
   function bump(id: string, delta: number) {
     const available = id === CREDIT_ID ? creditsAvailable : byId.get(id)?.online_available;
@@ -141,7 +152,11 @@ export function LiveMenu({ live, slug }: { live: PublicFestivalLive | null; slug
       )}
       {online && !closed && !qtyMode && (
         <p className="rounded-2xl bg-[var(--accent-soft)] px-4 py-3 text-sm text-[var(--accent-text)]">
-          <strong>Na fila?</strong> Escolha aqui, pague com Pix e retire na banca só mostrando o QR — sem esperar para pagar.
+          {payLocalOnly ? (
+            <><strong>Peça pelo site e retire</strong>{pickupHint}. Você paga na hora de retirar.</>
+          ) : (
+            <><strong>Peça pelo site e retire</strong>{pickupHint}: pague agora{methods.includes("local") ? " ou na retirada" : ""} e mostre o QR do ticket.</>
+          )}
         </p>
       )}
       {qtyMode && !closed && (
@@ -149,14 +164,14 @@ export function LiveMenu({ live, slug }: { live: PublicFestivalLive | null; slug
           <span className="pointer-events-none absolute -right-12 -top-16 h-52 w-52 rounded-full bg-white/10 blur-2xl" />
           <div className="relative flex flex-col gap-4 sm:flex-row sm:items-center">
             <div className="min-w-0 flex-1 space-y-1">
-              <p className="text-[11px] font-semibold uppercase tracking-[0.2em] opacity-85">Na fila? Pule o caixa</p>
+              <p className="text-[11px] font-semibold uppercase tracking-[0.2em] opacity-85">Peça pelo site e retire</p>
               <p className="font-[family-name:var(--font-display)] text-2xl font-semibold leading-tight">
-                Pague agora, escolha o sabor na vitrine
+                Escolha a quantidade, o sabor você escolhe na vitrine
               </p>
               <p className="text-sm opacity-90">
                 {creditsAvailable > 0
-                  ? `${formatBRL(slicePrice)} a fatia. Na vitrine você escolhe entre os sabores disponíveis — se nenhum agradar, devolvemos o Pix.`
-                  : "As fatias pelo celular acabaram — compre direto na vitrine."}
+                  ? `${formatBRL(slicePrice)} a fatia${pickupHint}. Na retirada você escolhe entre os sabores disponíveis.`
+                  : "As fatias pelo site acabaram — compre direto na vitrine."}
               </p>
             </div>
             {creditsAvailable > 0 && (
@@ -265,7 +280,7 @@ export function LiveMenu({ live, slug }: { live: PublicFestivalLive | null; slug
               onClick={() => setCheckout(true)}
               className="fx-btn fx-pulse rounded-full bg-[var(--accent)] px-5 py-3 text-sm font-semibold text-[var(--accent-ink)]"
             >
-              Pagar com Pix
+              {payLocalOnly ? "Fazer pedido" : "Continuar"}
             </button>
           </div>,
           portalTarget()
@@ -281,6 +296,8 @@ export function LiveMenu({ live, slug }: { live: PublicFestivalLive | null; slug
           }))}
           total={total}
           qtyMode={qtyMode}
+          methods={methods}
+          pickups={live.pickup_options ?? []}
           onClose={() => setCheckout(false)}
         />
       )}
@@ -293,9 +310,13 @@ function CheckoutSheet({
   lines,
   total,
   qtyMode,
+  methods,
+  pickups,
   onClose,
 }: {
   qtyMode: boolean;
+  methods: PayMethod[];
+  pickups: string[];
   slug: string;
   lines: { item_id: string; qty: number; flavor: string; price: number }[];
   total: number;
@@ -304,6 +325,8 @@ function CheckoutSheet({
   const [name, setName] = useState("");
   const [phone, setPhone] = useState("");
   const [agree, setAgree] = useState(false);
+  const [payment, setPayment] = useState<PayMethod>(methods[0] ?? "pix");
+  const [pickup, setPickup] = useState(pickups.length === 1 ? pickups[0] : "");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -318,6 +341,10 @@ function CheckoutSheet({
   async function submit(e: React.FormEvent) {
     e.preventDefault();
     if (busy) return;
+    if (pickups.length > 1 && !pickup) {
+      setError("Escolha onde você vai retirar.");
+      return;
+    }
     setBusy(true);
     setError(null);
     try {
@@ -325,9 +352,14 @@ function CheckoutSheet({
         name: name.trim(),
         phone: phone.replace(/\D/g, ""),
         lines: lines.map(({ item_id, qty }) => ({ item_id, qty })),
+        payment,
+        pickup,
+        return_url: `${window.location.origin}${ticketHref(slug, "{token}").replace(encodeURIComponent("{token}"), "{token}")}`,
       });
       saveTicket({ slug, token: order.token, code: order.code, date: order.date });
-      window.location.href = ticketHref(slug, order.token);
+      // Cartão: vai direto para a página de pagamento do Mercado Pago.
+      if (payment === "cartao" && order.checkout_url) window.location.href = order.checkout_url;
+      else window.location.href = ticketHref(slug, order.token);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Sem conexão. Tente de novo.");
       setBusy(false);
@@ -379,18 +411,56 @@ function CheckoutSheet({
           onChange={(e) => setPhone(e.target.value)}
           className="w-full rounded-2xl border border-[var(--line)] bg-[var(--bg)] px-4 py-3 text-sm"
         />
+        {pickups.length > 0 && (
+          <fieldset className="space-y-2">
+            <legend className="mb-1.5 text-sm font-semibold">Onde você vai retirar?</legend>
+            {pickups.map((p) => (
+              <label
+                key={p}
+                className={`flex cursor-pointer items-start gap-3 rounded-2xl border px-4 py-3 text-sm transition ${pickup === p ? "border-[var(--accent)] bg-[var(--accent-soft)]" : "border-[var(--line)]"}`}
+              >
+                <input type="radio" name="pickup" checked={pickup === p} onChange={() => setPickup(p)} className="mt-0.5 accent-[var(--accent)]" />
+                <span>📍 {p}</span>
+              </label>
+            ))}
+          </fieldset>
+        )}
+        {methods.length > 0 && (
+          <fieldset className="space-y-2">
+            <legend className="mb-1.5 text-sm font-semibold">Como quer pagar?</legend>
+            <div className="grid gap-2 sm:grid-cols-3">
+              {methods.map((m) => (
+                <label
+                  key={m}
+                  className={`flex cursor-pointer items-center justify-center gap-2 rounded-2xl border px-3 py-3 text-center text-sm font-medium transition ${payment === m ? "border-[var(--accent)] bg-[var(--accent-soft)]" : "border-[var(--line)]"}`}
+                >
+                  <input type="radio" name="payment" checked={payment === m} onChange={() => setPayment(m)} className="sr-only" />
+                  {m === "pix" ? "💠" : m === "cartao" ? "💳" : "🏪"} {PAY_METHOD_LABELS[m]}
+                </label>
+              ))}
+            </div>
+          </fieldset>
+        )}
         <label className="flex items-start gap-2 text-xs leading-relaxed text-[var(--muted)]">
           <input type="checkbox" checked={agree} onChange={(e) => setAgree(e.target.checked)} className="mt-0.5" required />
-          {qtyMode
-            ? "Você paga a quantidade agora e escolhe o sabor na vitrine, entre os disponíveis na hora. Se nenhum agradar, devolvemos o Pix. Mostre o QR do ticket na banca."
-            : "As fatias ficam guardadas por 15 minutos para o Pix. Depois de pago, retire na banca mostrando o QR do ticket. Pedido pago e não retirado até o fim do festival não tem reembolso."}
+          {payment === "local"
+            ? "Você paga no balcão na hora de retirar e pode trocar o sabor lá, conforme o que tiver na vitrine. As fatias não ficam guardadas: venha o quanto antes. Mostre o QR do ticket."
+            : qtyMode
+              ? "Você paga a quantidade agora e escolhe o sabor na vitrine, entre os disponíveis na hora. Se nenhum agradar, devolvemos o pagamento. Mostre o QR do ticket na retirada."
+              : `As fatias ficam guardadas por ${payment === "cartao" ? 20 : 15} minutos para o pagamento. Depois de pago, retire mostrando o QR do ticket. Pedido pago e não retirado até o fim do dia não tem reembolso.`}
         </label>
         {error && <p className="rounded-xl bg-red-50 p-3 text-sm text-red-700">{error}</p>}
         <button
           disabled={busy || !agree}
           className="w-full rounded-full bg-[var(--accent)] py-3.5 text-base font-semibold text-[var(--accent-ink)] disabled:opacity-50"
         >
-          {busy ? "Gerando Pix…" : `Gerar Pix de ${formatBRL(total)}`}
+          {busy
+            ? "Enviando…"
+            : payment === "local"
+              ? `Fazer pedido · pagar ${formatBRL(total)} na retirada`
+              : payment === "cartao"
+                ? `Pagar ${formatBRL(total)} com cartão`
+                : `Gerar Pix de ${formatBRL(total)}`}
         </button>
       </form>
     </div>,

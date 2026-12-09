@@ -21,7 +21,8 @@ import QRCode from "qrcode";
 type Tab = "vender" | "retirada" | "cardapio" | "resumo";
 
 const ORDER_STATUS: Record<string, string> = {
-  aguardando: "Esperando Pix",
+  aguardando: "Esperando pagamento",
+  a_pagar: "Paga na retirada",
   pago: "Pago · a retirar",
   retirado: "Retirado",
   expirado: "Expirou",
@@ -563,6 +564,7 @@ export default function FestivalPage() {
           slice_price: d.slice_price ?? 0,
           online_close_below: d.online_close_below ?? 10,
           max_per_order: d.max_per_order,
+          pay_methods: d.pay_methods?.length ? d.pay_methods : ["pix"],
           items: d.items.map(({ id, kind, flavor, photo_url, price, slices_total }) => ({ id, kind: kind ?? "fatia", flavor, photo_url, price, slices_total })),
         }),
       });
@@ -1116,6 +1118,8 @@ export default function FestivalPage() {
                   className={`space-y-3 rounded-2xl p-6 text-white ${
                     redeemResult.result === "entregar"
                       ? "bg-emerald-600"
+                      : redeemResult.result === "cobrar"
+                        ? "bg-sky-700"
                       : redeemResult.result === "nao_pago"
                         ? "bg-amber-600"
                         : "bg-red-700"
@@ -1124,6 +1128,8 @@ export default function FestivalPage() {
                   <p className="text-4xl font-black leading-tight sm:text-5xl">
                     {redeemResult.result === "entregar"
                       ? "✓ ENTREGAR"
+                      : redeemResult.result === "cobrar"
+                        ? "💰 COBRAR E ENTREGAR"
                       : redeemResult.result === "ja_retirado"
                         ? "✕ JÁ RETIRADO"
                         : redeemResult.result === "nao_pago"
@@ -1153,8 +1159,8 @@ export default function FestivalPage() {
                 </div>
               )}
               <OrdersList
-                orders={(state.orders ?? []).filter((o) => o.status === "pago" || o.status === "pago_sem_estoque")}
-                title="Pagos esperando retirada"
+                orders={(state.orders ?? []).filter((o) => o.status === "pago" || o.status === "pago_sem_estoque" || o.status === "a_pagar")}
+                title="Pedidos esperando retirada"
                 onRefund={canRefund ? refundOrder : undefined}
               />
             </div>
@@ -1321,7 +1327,7 @@ export default function FestivalPage() {
 
             <div className="space-y-4 rounded-xl border border-neutral-800 p-4 text-sm text-neutral-300">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <p className="font-semibold text-white">Venda pelo celular (Pix na fila)</p>
+                <p className="font-semibold text-white">Pedidos pelo site para retirar</p>
                 <button onClick={printQueuePoster} className="rounded-lg border border-neutral-600 px-3 py-2 text-sm font-medium text-white">
                   Imprimir cartaz com QR da fila
                 </button>
@@ -1343,6 +1349,42 @@ export default function FestivalPage() {
                     <span className="block text-xs text-neutral-400">{hint}</span>
                   </button>
                 ))}
+              </div>
+              <div className="space-y-2">
+                <p className="font-medium text-white">Formas de pagamento no site</p>
+                <div className="flex flex-wrap gap-2">
+                  {(
+                    [
+                      ["pix", "💠 Pix na hora", "precisa do Mercado Pago"],
+                      ["cartao", "💳 Cartão", "página do Mercado Pago"],
+                      ["local", "🏪 Pagar na retirada", "não segura as fatias"],
+                    ] as const
+                  ).map(([m, label, hint]) => {
+                    const on = (draft.pay_methods ?? ["pix"]).includes(m);
+                    return (
+                      <button
+                        key={m}
+                        type="button"
+                        onClick={() =>
+                          editDraft((d) => {
+                            const cur = d.pay_methods ?? ["pix"];
+                            const next = on ? cur.filter((x) => x !== m) : [...cur, m];
+                            return { ...d, pay_methods: next.length ? next : cur };
+                          })
+                        }
+                        className={`rounded-xl border px-3 py-2 text-left ${on ? "border-blue-500 bg-blue-600/15 text-white" : "border-neutral-700 text-neutral-400"}`}
+                      >
+                        <span className="block font-medium">{on ? "✓ " : ""}{label}</span>
+                        <span className="block text-xs text-neutral-500">{hint}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+                <p className="text-xs text-neutral-500">
+                  O cliente escolhe onde vai retirar: o local do festival do dia (Minha Loja → Festivais) ou os pontos de
+                  retirada cadastrados em Minha Loja → Locais (com “Retirada” no nome). Quem escolhe <b>pagar na retirada</b>{" "}
+                  paga e pode trocar o sabor no balcão; o pedido aparece na aba Retirada.
+                </p>
               </div>
               {(draft.online_mode ?? "quantidade") === "quantidade" && (
                 <div className="flex flex-wrap gap-4">
@@ -1551,14 +1593,17 @@ function OrdersList({
           <div key={o.id} className="flex flex-wrap items-center gap-x-2 gap-y-0.5 border-t border-neutral-900 py-1.5 text-sm text-neutral-300">
             <span className="w-12 shrink-0 font-semibold">{o.code}</span>
             <span className="w-24 shrink-0 truncate">{o.name}</span>
-            <span className="min-w-0 flex-1 truncate">{o.lines.map((l) => `${l.qty}× ${l.flavor}`).join(", ")}</span>
-            <span className={`shrink-0 ${o.status === "pago_sem_estoque" ? "text-amber-400" : o.status === "pago" ? "text-emerald-400" : "text-neutral-500"}`}>
+            <span className="min-w-0 flex-1 truncate">
+              {o.lines.map((l) => `${l.qty}× ${l.flavor}`).join(", ")}
+              {o.pickup && <span className="block truncate text-xs text-neutral-500">📍 {o.pickup}</span>}
+            </span>
+            <span className={`shrink-0 ${o.status === "pago_sem_estoque" ? "text-amber-400" : o.status === "pago" ? "text-emerald-400" : o.status === "a_pagar" ? "text-sky-400" : "text-neutral-500"}`}>
               {ORDER_STATUS[o.status] ?? o.status}
             </span>
             <span className="w-16 shrink-0 text-right">{formatBRL(o.total)}</span>
             {onRefund && (o.status === "pago" || o.status === "pago_sem_estoque") && (
               <button onClick={() => onRefund(o)} className="shrink-0 text-xs text-red-400 hover:underline">
-                Devolver Pix
+                {o.payment === "cartao" ? "Devolver cartão" : "Devolver Pix"}
               </button>
             )}
           </div>

@@ -1356,6 +1356,11 @@ class FestivalLiveConfig(BaseModel):
     # Venda pelo celular: parte das fatias fica só para o balcão.
     counter_reserve_pct: int = Field(default=30, ge=0, le=100)
     max_per_order: int = Field(default=6, ge=1, le=100)
+    # Formas de pagamento do pedido pelo site: Pix na hora, cartão (página do
+    # Mercado Pago) ou pagar no balcão na hora de retirar.
+    pay_methods: list[Literal["pix", "cartao", "local"]] = Field(
+        default_factory=lambda: ["pix"], max_length=3
+    )
     items: list[FestivalLiveItem] = Field(default_factory=list, max_length=60)
 
 
@@ -1392,8 +1397,10 @@ class FestivalSale(BaseModel):
 
 
 OnlineOrderStatus = Literal[
-    "aguardando", "pago", "retirado", "expirado", "cancelado", "pago_sem_estoque", "devolvido"
+    "aguardando", "pago", "retirado", "expirado", "cancelado", "pago_sem_estoque", "devolvido",
+    "a_pagar",  # paga no balcão ao retirar (não segura fatias)
 ]
+PayMethod = Literal["pix", "cartao", "local"]
 
 
 class FestivalOnlineOrder(BaseModel):
@@ -1417,6 +1424,10 @@ class FestivalOnlineOrder(BaseModel):
     test_mode: bool = False
     picks: list[FestivalSaleLine] = Field(default_factory=list)  # sabores escolhidos na vitrine
     refunded_at: str | None = None
+    payment: PayMethod = "pix"
+    pickup: str = ""  # onde o cliente vai retirar (festival do dia ou ponto de retirada)
+    checkout_url: str = ""  # página de pagamento com cartão do Mercado Pago
+    mp_payment_id: str | None = None  # pagamento aprovado (cartão), para devolver
 
 
 class FestivalLiveState(BaseModel):
@@ -1429,6 +1440,7 @@ class FestivalLiveState(BaseModel):
     status: Literal["preparando", "aberto", "encerrado"] = "preparando"
     counter_reserve_pct: int = 30
     max_per_order: int = 6
+    pay_methods: list[PayMethod] = Field(default_factory=lambda: ["pix"])
     items: list[FestivalLiveItemState] = Field(default_factory=list)
     sales: list[FestivalSale] = Field(default_factory=list)
     orders: list[FestivalOnlineOrder] = Field(default_factory=list)
@@ -1456,6 +1468,8 @@ class PublicFestivalLive(BaseModel):
     slice_price: float = 0
     credits_available: int = 0
     max_per_order: int = 6
+    pay_methods: list[str] = Field(default_factory=list)
+    pickup_options: list[str] = Field(default_factory=list)
     updated_at: str | None = None
 
 
@@ -1463,6 +1477,10 @@ class FestivalOrderCreate(BaseModel):
     name: str = Field(min_length=2, max_length=60)
     phone: str = Field(min_length=10, max_length=20)
     lines: list[FestivalSaleLineIn] = Field(min_length=1, max_length=30)
+    payment: PayMethod = "pix"
+    pickup: str = Field(default="", max_length=120)
+    # Endereço do site para o Mercado Pago devolver o cliente após o cartão.
+    return_url: str = Field(default="", max_length=300)
 
 
 class PublicFestivalOrder(BaseModel):
@@ -1483,6 +1501,9 @@ class PublicFestivalOrder(BaseModel):
     test_mode: bool = False
     picks: list[FestivalSaleLine] = Field(default_factory=list)
     date: str = ""
+    payment: str = "pix"
+    pickup: str = ""
+    checkout_url: str = ""
 
 
 class FestivalRedeemRequest(BaseModel):
@@ -1494,7 +1515,7 @@ class FestivalRedeemRequest(BaseModel):
 class FestivalRedeemResult(BaseModel):
     result: Literal[
         "entregar", "escolher", "ja_retirado", "nao_pago", "nao_encontrado", "sem_estoque",
-        "devolvido",
+        "devolvido", "cobrar",
     ]
     message: str
     order: FestivalOnlineOrder | None = None

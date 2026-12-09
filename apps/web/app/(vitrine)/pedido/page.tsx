@@ -99,7 +99,7 @@ function Ticket() {
 
   // Tela acesa enquanto o cliente mostra o QR na banca.
   useEffect(() => {
-    if (order?.status !== "pago") return;
+    if (order?.status !== "pago" && order?.status !== "a_pagar") return;
     let lock: { release: () => Promise<void> } | null = null;
     const nav = navigator as Navigator & { wakeLock?: { request: (t: "screen") => Promise<{ release: () => Promise<void> }> } };
     nav.wakeLock?.request("screen").then((l) => (lock = l)).catch(() => {});
@@ -110,8 +110,9 @@ function Ticket() {
 
   const hasCredit = Boolean(order?.lines.some((l) => l.item_id === CREDIT_ID));
   const live = useLiveFestival(hasCredit && order?.status === "pago" ? slug : "");
-  const pixQr = useQr(order?.status === "aguardando" ? order.pix_code : null);
-  const ticketQr = useQr(order?.status === "pago" ? order.token : null);
+  const isCard = order?.payment === "cartao";
+  const pixQr = useQr(order?.status === "aguardando" && !isCard ? order.pix_code : null);
+  const ticketQr = useQr(order?.status === "pago" || order?.status === "a_pagar" ? order.token : null);
   const back = slug ? `/loja?s=${encodeURIComponent(slug)}` : "/";
 
   async function copyPix() {
@@ -156,6 +157,8 @@ function Ticket() {
               className={`px-6 py-5 text-center ${
                 order.status === "pago"
                   ? "bg-emerald-600 text-white"
+                  : order.status === "a_pagar"
+                    ? "bg-amber-500 text-white"
                   : order.status === "retirado"
                     ? "bg-neutral-700 text-white"
                     : order.status === "aguardando"
@@ -167,9 +170,62 @@ function Ticket() {
               <p className="font-[family-name:var(--font-display)] text-5xl font-bold">{order.code}</p>
               <p className="mt-1 text-sm opacity-90">{order.name}</p>
             </div>
+            {order.pickup && (
+              <p className="border-b border-[var(--line)] bg-[var(--accent-soft)] px-6 py-3 text-center text-sm text-[var(--accent-text)]">
+                📍 Retirar em <b>{order.pickup}</b>
+              </p>
+            )}
 
             <div className="space-y-5 p-6">
-              {order.status === "aguardando" && (
+              {order.status === "a_pagar" && (
+                <>
+                  <p className="text-center text-lg font-bold text-amber-700">
+                    ✓ Pedido feito! Pague {formatBRL(order.total)} na retirada.
+                  </p>
+                  {ticketQr ? (
+                    // eslint-disable-next-line @next/next/no-img-element
+                    <img src={ticketQr} alt="QR code do pedido" className="mx-auto w-64 rounded-2xl" />
+                  ) : (
+                    <div className="mx-auto h-64 w-64 animate-pulse rounded-2xl bg-amber-50" />
+                  )}
+                  <p className="text-center text-xs text-[var(--muted)]">
+                    Mostre este QR (ou o código {order.code}) no balcão. Lá você paga e pode trocar o sabor, conforme o que
+                    tiver na vitrine. As fatias não ficam guardadas: venha o quanto antes.
+                  </p>
+                  <button onClick={cancel} disabled={canceling} className="w-full text-center text-sm text-[var(--muted)] underline">
+                    Cancelar pedido
+                  </button>
+                </>
+              )}
+
+              {order.status === "aguardando" && isCard && (
+                <>
+                  {order.test_mode && (
+                    <p className="rounded-xl bg-amber-100 p-3 text-xs text-amber-900">
+                      MODO TESTE: use um cartão de teste do Mercado Pago; nenhum dinheiro é cobrado.
+                    </p>
+                  )}
+                  <p className="text-center text-sm">
+                    Pague com cartão para garantir seu pedido. Ele fica guardado por <Countdown until={order.hold_until} />.
+                  </p>
+                  {order.checkout_url && (
+                    <a
+                      href={order.checkout_url}
+                      className="block w-full rounded-full bg-[var(--accent)] py-3.5 text-center font-semibold text-[var(--accent-ink)]"
+                    >
+                      💳 Pagar {formatBRL(order.total)} com cartão
+                    </a>
+                  )}
+                  <p className="text-center text-xs text-[var(--muted)]">
+                    O pagamento é feito na página segura do Mercado Pago. Esta tela muda sozinha quando o pagamento for aprovado.
+                  </p>
+                  <button onClick={cancel} disabled={canceling} className="w-full text-center text-sm text-[var(--muted)] underline">
+                    Cancelar pedido
+                  </button>
+                </>
+              )}
+
+              {order.status === "aguardando" && !isCard && (
                 <>
                   {order.test_mode && (
                     <p className="rounded-xl bg-amber-100 p-3 text-xs text-amber-900">
@@ -199,7 +255,9 @@ function Ticket() {
 
               {order.status === "pago" && (
                 <>
-                  <p className="text-center text-lg font-bold text-emerald-700">✓ Compra concluída! Mostre este QR na banca.</p>
+                  <p className="text-center text-lg font-bold text-emerald-700">
+                    ✓ Pago{isCard ? " com cartão" : ""}! Mostre este QR na retirada.
+                  </p>
                   {ticketQr ? (
                     // eslint-disable-next-line @next/next/no-img-element
                     <img src={ticketQr} alt="QR code do ticket" className="mx-auto w-72 rounded-2xl" />
@@ -225,7 +283,7 @@ function Ticket() {
                             </li>
                           ))}
                       </ul>
-                      <p className="text-xs text-[var(--muted)]">Se nenhum sabor agradar, a banca devolve o seu Pix.</p>
+                      <p className="text-xs text-[var(--muted)]">Se nenhum sabor agradar, devolvemos o seu pagamento.</p>
                     </div>
                   )}
                 </>
@@ -241,12 +299,14 @@ function Ticket() {
               )}
               {order.status === "pago_sem_estoque" && (
                 <p className="rounded-xl bg-amber-100 p-4 text-sm text-amber-900">
-                  Recebemos seu Pix, mas a fatia acabou antes da confirmação. Mostre esta tela na banca para a devolução.
+                  Recebemos seu pagamento, mas a fatia acabou antes da confirmação. Mostre esta tela na retirada para a devolução.
                 </p>
               )}
               {order.status === "devolvido" && (
                 <p className="rounded-xl bg-sky-50 p-4 text-sm text-sky-900">
-                  Pix devolvido. O valor volta para a sua conta pelo próprio banco, normalmente na hora.
+                  {isCard
+                    ? "Pagamento devolvido. O estorno aparece na fatura do cartão, conforme o prazo do seu banco."
+                    : "Pix devolvido. O valor volta para a sua conta pelo próprio banco, normalmente na hora."}
                 </p>
               )}
               {(order.status === "expirado" || order.status === "cancelado") && (
