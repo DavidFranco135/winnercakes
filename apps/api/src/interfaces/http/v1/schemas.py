@@ -1142,6 +1142,13 @@ class StoreSettings(BaseModel):
         default_factory=lambda: [StoreFaq(question=q, answer=a) for q, a in _DEFAULT_FAQ],
         max_length=30,
     )
+    # Compra pelo site com retirada (qualquer dia, sem festival): o cliente paga
+    # por Pix, cartão (Mercado Pago) ou na retirada, e escolhe onde/quando retirar.
+    checkout_enabled: bool = False
+    checkout_methods: list[Literal["pix", "cartao", "local"]] = Field(
+        default_factory=lambda: ["pix", "cartao", "local"], max_length=3
+    )
+    checkout_min_days: int = Field(default=1, ge=0, le=60)  # antecedência mínima
     gallery: list[StoreGalleryPhoto] = Field(
         default_factory=lambda: [StoreGalleryPhoto(url=u, caption=c) for u, c in _DEFAULT_GALLERY],
         max_length=30,
@@ -1307,6 +1314,90 @@ class PublicStoreSettings(BaseModel):
     cake_tables: list[StoreCakeTable] = Field(default_factory=list)
     cake_table_note: str = ""
     faq: list[StoreFaq] = Field(default_factory=list)
+    checkout_methods: list[str] = Field(default_factory=list)  # vazio = só WhatsApp
+    checkout_min_days: int = 1
+    pickup_options: list["PickupOption"] = Field(default_factory=list)
+
+
+class PickupOption(BaseModel):
+    """Onde retirar: ponto fixo (qualquer data) ou um festival (data fixa)."""
+
+    label: str
+    date: str = ""  # preenchido quando é um festival: a retirada é nesse dia
+
+
+class StoreCheckoutLineIn(BaseModel):
+    product_id: str = Field(min_length=1, max_length=64)
+    qty: int = Field(ge=1, le=100)
+
+
+class StoreCheckoutCreate(BaseModel):
+    name: str = Field(min_length=2, max_length=80)
+    phone: str = Field(min_length=10, max_length=20)
+    birth_date: str | None = Field(default=None, pattern=r"^(\d{4}-\d{2}-\d{2})?$")
+    lines: list[StoreCheckoutLineIn] = Field(min_length=1, max_length=40)
+    payment: Literal["pix", "cartao", "local"]
+    pickup: str = Field(min_length=1, max_length=200)
+    pickup_date: str = Field(default="", pattern=r"^(\d{4}-\d{2}-\d{2})?$")
+    notes: str = Field(default="", max_length=500)
+    return_url: str = Field(default="", max_length=300)
+
+
+class StoreCheckoutLine(BaseModel):
+    product_id: str
+    name: str
+    qty: int
+    price: float
+
+
+class StoreWebOrder(BaseModel):
+    """Pedido feito pelo site com pagamento/retirada (guardado por dia)."""
+
+    id: str
+    token: str
+    code: str
+    name: str
+    phone: str
+    birth_date: str | None = None
+    lines: list[StoreCheckoutLine]
+    total: float
+    payment: Literal["pix", "cartao", "local"]
+    pickup: str
+    pickup_date: str
+    notes: str = ""
+    status: Literal["aguardando", "pago", "a_pagar", "cancelado", "expirado"] = "aguardando"
+    created_at: str
+    hold_until: str
+    paid_at: str | None = None
+    order_id: str | None = None  # pedido criado em Pedidos (gestor)
+    mp_order_id: str | None = None
+    mp_payment_id: str | None = None
+    pix_code: str = ""
+    pix_url: str = ""
+    checkout_url: str = ""
+    test_mode: bool = False
+
+
+class PublicStoreWebOrder(BaseModel):
+    token: str
+    code: str
+    name: str
+    lines: list[StoreCheckoutLine]
+    total: float
+    payment: str
+    pickup: str
+    pickup_date: str
+    status: str
+    hold_until: str
+    paid_at: str | None = None
+    pix_code: str = ""
+    pix_url: str = ""
+    checkout_url: str = ""
+    test_mode: bool = False
+    whatsapp: str = ""  # da loja, para o cliente avisar
+
+
+PublicStoreSettings.model_rebuild()
 
 
 class PublicStoreResponse(BaseModel):

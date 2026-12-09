@@ -419,6 +419,8 @@ export default function PedidosPage() {
     if (!accessToken || !currentOrganizationId) return;
     setIsLoading(true);
     try {
+      // Pagamentos do site (Pix/cartão) que ainda não viraram pedido: confere antes.
+      await apiFetch(`${orgPath}/checkout/sync`, { method: "POST", accessToken }).catch(() => {});
       const [ordersData, customersData, productsData, profilesData] = await Promise.all([
         apiFetch<Order[]>(`${orgPath}/orders`, { accessToken }),
         apiFetch<Customer[]>(`${orgPath}/customers`, { accessToken }),

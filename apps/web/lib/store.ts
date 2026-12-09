@@ -112,6 +112,12 @@ export type StoreSettings = {
   cake_tables?: StoreCakeTable[];
   cake_table_note?: string;
   faq?: StoreFaq[];
+  // Compra pelo site com retirada (Pix, cartão ou pagar na retirada).
+  checkout_enabled?: boolean;
+  checkout_methods?: ("pix" | "cartao" | "local")[];
+  checkout_min_days?: number;
+  // Só na loja pública: onde dá para retirar (calculado pelo servidor).
+  pickup_options?: { label: string; date: string }[];
 };
 
 export type StoreAdminResponse = { slug: string; name: string; settings: StoreSettings };

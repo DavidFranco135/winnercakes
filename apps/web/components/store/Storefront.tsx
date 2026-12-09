@@ -1602,6 +1602,12 @@ export function Storefront({ slug }: { slug: string }) {
         badges={trustBadges}
         productionDays={settings.production_days}
         rules={discountRules}
+        checkout={{
+          slug,
+          methods: settings.checkout_methods ?? [],
+          pickups: settings.pickup_options ?? [],
+          minDays: settings.checkout_min_days ?? 1,
+        }}
       />
     </div>
     </InstallmentsContext.Provider>

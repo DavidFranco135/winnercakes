@@ -88,6 +88,22 @@ def _active_promo_percent(settings) -> float:
     return float(settings.promo_percent)
 
 
+def _checkout_public(db: Session, org, settings) -> dict:
+    """Compra com retirada pelo site: formas de pagamento liberadas e locais."""
+    from src.application.store import checkout  # evita import circular
+
+    org_id = org.id if isinstance(org.id, UUID) else UUID(str(org.id))
+    methods = checkout.allowed_methods(settings, checkout.mp_ready(db, org_id))
+    options = checkout.pickup_options(settings, _today_brt()) if methods else []
+    if not options:
+        methods = []
+    return {
+        "checkout_methods": methods,
+        "checkout_min_days": settings.checkout_min_days,
+        "pickup_options": options,
+    }
+
+
 def get_public_store(db: Session, *, slug: str) -> PublicStoreResponse:
     cached = _public_cache.get(slug)
     if cached is not None and time.monotonic() - cached[0] < _PUBLIC_CACHE_TTL_SECONDS:
@@ -238,6 +254,7 @@ def get_public_store(db: Session, *, slug: str) -> PublicStoreResponse:
             cake_tables=settings.cake_tables,
             cake_table_note=settings.cake_table_note,
             faq=settings.faq,
+            **_checkout_public(db, org, settings),
         ),
         products=products,
     )

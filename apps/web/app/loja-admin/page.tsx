@@ -1061,6 +1061,70 @@ export default function LojaAdminPage() {
             </Card>
 
             <Card
+              title="Pagamento e retirada pelo site"
+              hint="Com isso ligado, o carrinho ganha o botão “Pagar e retirar”: o cliente paga por Pix, cartão ou na retirada e escolhe onde e quando retirar — em qualquer dia, sem precisar de festival. O pedido entra sozinho em Pedidos (pago ou a pagar na retirada)."
+            >
+              <label className="flex items-center gap-3 text-sm">
+                <input
+                  type="checkbox"
+                  checked={Boolean(settings.checkout_enabled)}
+                  onChange={(e) => update({ checkout_enabled: e.target.checked })}
+                  className="h-4 w-4"
+                />
+                <span className="font-medium">Ligar “Pagar e retirar” no site</span>
+              </label>
+              <div className="space-y-2">
+                <p className="text-sm font-medium">Formas de pagamento</p>
+                <div className="flex flex-wrap gap-2">
+                  {(
+                    [
+                      ["pix", "💠 Pix"],
+                      ["cartao", "💳 Cartão"],
+                      ["local", "🏪 Pagar na retirada"],
+                    ] as const
+                  ).map(([m, label]) => {
+                    const cur = settings.checkout_methods ?? ["pix", "cartao", "local"];
+                    const on = cur.includes(m);
+                    return (
+                      <button
+                        key={m}
+                        type="button"
+                        onClick={() => {
+                          const next = on ? cur.filter((x) => x !== m) : [...cur, m];
+                          if (next.length) update({ checkout_methods: next });
+                        }}
+                        className={`rounded-lg border px-3 py-2 text-sm ${on ? "border-blue-500 bg-blue-600/15 text-white" : "border-neutral-700 text-neutral-400"}`}
+                      >
+                        {on ? "✓ " : ""}
+                        {label}
+                      </button>
+                    );
+                  })}
+                </div>
+                <p className="text-xs text-neutral-500">
+                  Pix e cartão usam o Mercado Pago configurado em Festival ao vivo → Cardápio do dia. Sem ele, só aparece
+                  “Pagar na retirada”.
+                </p>
+              </div>
+              <label className="flex flex-wrap items-center gap-2 text-sm">
+                Retirada a partir de
+                <input
+                  type="number"
+                  min={0}
+                  max={60}
+                  value={settings.checkout_min_days ?? 1}
+                  onChange={(e) => update({ checkout_min_days: Math.max(0, Math.min(60, Math.floor(Number(e.target.value) || 0))) })}
+                  className="w-16 rounded border border-neutral-700 bg-neutral-900 px-2 py-1"
+                />
+                dia(s) depois do pedido (0 = no mesmo dia)
+              </label>
+              <p className="text-xs text-neutral-500">
+                Locais de retirada: os cadastrados em <b>Festivais e locais</b> com “Retirada” no nome (o cliente escolhe o dia)
+                e os próximos festivais (retira no dia do festival). Produtos com “preço a consultar” continuam só pelo WhatsApp.
+              </p>
+            </Card>
+
+            <Card
               title="Descontos e promoções"
               hint="Promoção em todos os itens (ex.: Black Friday) e descontos por valor do pedido (ex.: 20% a partir de R$ 500). Os avisos aparecem na faixa do topo e num banner da página inicial, e o desconto é calculado no carrinho e na mensagem do WhatsApp. Desconto de um produto só: em Produtos → Editar."
             >

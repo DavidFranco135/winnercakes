@@ -1,0 +1,426 @@
+"""Compra pelo site com retirada — qualquer dia, sem depender do festival.
+
+O cliente escolhe os produtos, onde e quando retirar e como pagar:
+- Pix na hora ou cartão (página do Mercado Pago): o pedido entra em Pedidos
+  quando o pagamento é confirmado pelo próprio Mercado Pago (já como "pago",
+  lançando a receita no Financeiro);
+- pagar na retirada: o pedido entra em Pedidos na hora, para pagar no balcão.
+
+Os pedidos do site ficam num documento por dia (mesmo armazenamento do
+festival, chave "LAAAAMMDD"); o preço vem sempre do catálogo público, nunca do
+navegador.
+"""
+import re
+import secrets
+from datetime import UTC, date, datetime, timedelta
+from uuid import UUID
+
+from sqlalchemy.orm import Session
+
+from src.application.festival.use_cases import (
+    _check_rate,
+    _mp_settings,
+    _org_for_slug,
+    _safe_return,
+    today_brt,
+)
+from src.application.customers.use_cases import _valid_birth
+from src.application.orders.use_cases import (
+    _set_status_manually,
+    add_order_item,
+    create_order,
+    get_order,
+)
+from src.application.store.use_cases import _load_settings, get_public_store
+from src.domain.shared.exceptions import FestivalOrderError, PaymentProviderError
+from src.infrastructure import mercadopago
+from src.infrastructure.repositories import CustomerRepository, FestivalLiveRepository
+from src.interfaces.http.v1.schemas import (
+    PickupOption,
+    PublicStoreWebOrder,
+    StoreCheckoutCreate,
+    StoreCheckoutLine,
+    StoreWebOrder,
+)
+
+HOLD_MINUTES = {"pix": 30, "cartao": 40}
+_PAY_LABEL = {"pix": "Pix", "cartao": "Cartão", "local": "Na retirada"}
+
+
+def _key(day: str) -> str:
+    return "L" + day.replace("-", "")
+
+
+def _day_from_token(token: str) -> str:
+    raw = token[:8]
+    if not raw.isdigit():
+        raise FestivalOrderError("Pedido não encontrado.")
+    return f"{raw[:4]}-{raw[4:6]}-{raw[6:8]}"
+
+
+def _br(day: str) -> str:
+    return f"{day[8:10]}/{day[5:7]}/{day[:4]}" if len(day) == 10 else day
+
+
+def mp_ready(db: Session, organization_id: UUID) -> bool:
+    return bool(_mp_settings(db, organization_id).get("access_token"))
+
+
+def allowed_methods(settings, mp_ok: bool) -> list[str]:
+    if not settings.checkout_enabled:
+        return []
+    return [m for m in ("pix", "cartao", "local") if m in settings.checkout_methods and (m == "local" or mp_ok)]
+
+
+def pickup_options(settings, today: str) -> list[PickupOption]:
+    """Pontos de retirada (Locais com "retirada" no nome, qualquer data) e os
+    próximos festivais (retira no festival, na data dele)."""
+    first = (date.fromisoformat(today) + timedelta(days=settings.checkout_min_days)).isoformat()
+    last = (date.fromisoformat(today) + timedelta(days=60)).isoformat()
+    address = {loc.name.strip(): loc.address.strip() for loc in settings.locations}
+    options: list[PickupOption] = []
+    for loc in settings.locations:
+        if "retirada" in loc.name.lower():
+            label = f"{loc.name.strip()} – {loc.address.strip()}" if loc.address.strip() else loc.name.strip()
+            options.append(PickupOption(label=label))
+    for f in sorted(settings.festivals, key=lambda f: (f.date, f.time)):
+        if first <= f.date <= last and f.place.strip():
+            place = f.place.strip()
+            label = f"{place} – {address[place]}" if address.get(place) else place
+            options.append(PickupOption(label=f"{label} ({_br(f.date)})", date=f.date))
+    return options
+
+
+def _view(o: StoreWebOrder, whatsapp: str) -> PublicStoreWebOrder:
+    waiting = o.status == "aguardando"
+    return PublicStoreWebOrder(
+        token=o.token,
+        code=o.code,
+        name=o.name,
+        lines=o.lines,
+        total=o.total,
+        payment=o.payment,
+        pickup=o.pickup,
+        pickup_date=o.pickup_date,
+        status=o.status,
+        hold_until=o.hold_until,
+        paid_at=o.paid_at,
+        pix_code=o.pix_code if waiting else "",
+        pix_url=o.pix_url if waiting else "",
+        checkout_url=o.checkout_url if waiting else "",
+        test_mode=o.test_mode,
+        whatsapp=whatsapp,
+    )
+
+
+def _mutate(db: Session, org_id: UUID, day: str, change):
+    def fn(current: dict | None):
+        doc = dict(current or {})
+        orders = [StoreWebOrder.model_validate(x) for x in doc.get("orders", [])]
+        seq = int(doc.get("seq", 0))
+        box = {"orders": orders, "seq": seq}
+        result = change(box)
+        return {"orders": [o.model_dump() for o in box["orders"]], "seq": box["seq"]}, result
+
+    return FestivalLiveRepository(db).update(org_id, _key(day), fn)
+
+
+def _load(db: Session, org_id: UUID, day: str) -> list[StoreWebOrder]:
+    doc = FestivalLiveRepository(db).get(org_id, _key(day)) or {}
+    return [StoreWebOrder.model_validate(x) for x in doc.get("orders", [])]
+
+
+def _find_or_create_customer(db: Session, org_id: UUID, name: str, phone: str, birth: str | None) -> UUID:
+    digits = re.sub(r"\D", "", phone)
+    strip = lambda d: d[2:] if len(d) > 11 and d.startswith("55") else d  # noqa: E731
+    repo = CustomerRepository(db)
+    for c in repo.list_for_org(org_id):
+        if strip(re.sub(r"\D", "", c.phone or "")) == strip(digits):
+            if birth and not c.birth_date:
+                c.birth_date = _valid_birth(birth)
+                db.commit()
+            return c.id if isinstance(c.id, UUID) else UUID(str(c.id))
+    d = strip(digits)
+    pretty = f"({d[:2]}) {d[2:7]}-{d[7:]}" if len(d) == 11 else f"({d[:2]}) {d[2:6]}-{d[6:]}"
+    customer = repo.create(
+        organization_id=org_id,
+        name=name,
+        email=None,
+        phone=pretty,
+        document=None,
+        address=None,
+        notes="Cadastrado ao comprar pelo site.",
+    )
+    if birth:
+        customer.birth_date = _valid_birth(birth)
+    db.commit()
+    return customer.id if isinstance(customer.id, UUID) else UUID(str(customer.id))
+
+
+def _order_note(o: StoreWebOrder) -> str:
+    state = {
+        "pago": f"PAGO pelo site ({_PAY_LABEL[o.payment]})",
+        "a_pagar": "A PAGAR NA RETIRADA",
+    }.get(o.status, o.status)
+    lines = [
+        f"🛒 Pedido pelo site {o.code}",
+        f"Retirada: {o.pickup} — {_br(o.pickup_date)}",
+        f"Pagamento: {state}",
+        f"WhatsApp: {o.phone}",
+    ]
+    if o.notes:
+        lines.append(f"Obs.: {o.notes}")
+    return "\n".join(lines)
+
+
+def _create_gestor_order(db: Session, org_id: UUID, o: StoreWebOrder) -> str:
+    """Lança o pedido em Pedidos (com os itens). Pago → status "paid"."""
+    customer_id = _find_or_create_customer(db, org_id, o.name, o.phone, o.birth_date)
+    order = create_order(
+        db,
+        organization_id=org_id,
+        customer_id=customer_id,
+        quote_id=None,
+        notes=_order_note(o),
+        created_by=None,
+        due_date=date.fromisoformat(o.pickup_date) if o.pickup_date else None,
+        status="order",
+    )
+    order_id = order.id if isinstance(order.id, UUID) else UUID(str(order.id))
+    for line in o.lines:
+        add_order_item(
+            db,
+            organization_id=org_id,
+            order_id=order_id,
+            project_id=None,
+            project_version_id=None,
+            product_id=UUID(line.product_id),
+            machine_id=None,
+            material_id=None,
+            quantity=line.qty,
+            unit_cost=None,
+            unit_price=line.price,
+        )
+    if o.status == "pago":
+        fresh = get_order(db, organization_id=org_id, order_id=order_id)
+        _set_status_manually(db, fresh, new_status="paid", triggered_by=None)
+        db.commit()
+    return str(order_id)
+
+
+def create(db: Session, *, slug: str, payload: StoreCheckoutCreate, client_key: str) -> PublicStoreWebOrder:
+    org, org_id = _org_for_slug(db, slug)
+    settings = _load_settings(org.settings)
+    mp = _mp_settings(db, org_id)
+    if payload.payment not in allowed_methods(settings, bool(mp.get("access_token"))):
+        raise FestivalOrderError("Essa forma de pagamento não está disponível agora.")
+    _check_rate(f"loja:{slug}:{client_key}")
+    day = today_brt()
+
+    # Onde e quando retirar.
+    options = pickup_options(settings, day)
+    option = next((x for x in options if x.label == payload.pickup.strip()), None)
+    if option is None:
+        raise FestivalOrderError("Escolha onde você vai retirar o pedido.")
+    pickup_date = option.date or payload.pickup_date
+    earliest = (date.fromisoformat(day) + timedelta(days=settings.checkout_min_days)).isoformat()
+    latest = (date.fromisoformat(day) + timedelta(days=120)).isoformat()
+    if not pickup_date or not (earliest <= pickup_date <= latest):
+        raise FestivalOrderError(f"Escolha uma data de retirada a partir de {_br(earliest)}.")
+
+    # Preço sempre do catálogo público (com os descontos do produto/promoção).
+    catalog = {str(p.id): p for p in get_public_store(db, slug=slug).products}
+    lines: list[StoreCheckoutLine] = []
+    for line in payload.lines:
+        product = catalog.get(line.product_id)
+        if product is None or product.price_on_request or product.price <= 0:
+            raise FestivalOrderError("Um dos produtos não pode ser comprado pelo site. Peça pelo WhatsApp.")
+        unit = round(product.price * (1 - (product.discount_percent or 0) / 100), 2)
+        lines.append(StoreCheckoutLine(product_id=str(product.id), name=product.name, qty=line.qty, price=unit))
+    total = round(sum(x.qty * x.price for x in lines), 2)
+    phone = re.sub(r"\D", "", payload.phone)
+    if len(phone) < 10:
+        raise FestivalOrderError("Confira o número do WhatsApp.")
+
+    now = datetime.now(UTC)
+    order_id = secrets.token_hex(12)
+    token = day.replace("-", "") + secrets.token_urlsafe(24)
+    test_mode = bool(mp.get("test_mode", True))
+    box: dict = {}
+
+    def change(doc: dict) -> None:
+        doc["seq"] += 1
+        o = StoreWebOrder(
+            id=order_id,
+            token=token,
+            code=f"L-{doc['seq']}",
+            name=" ".join(payload.name.split()),
+            phone=phone,
+            birth_date=payload.birth_date or None,
+            lines=lines,
+            total=total,
+            payment=payload.payment,
+            pickup=option.label,
+            pickup_date=pickup_date,
+            notes=" ".join(payload.notes.split()),
+            status="a_pagar" if payload.payment == "local" else "aguardando",
+            created_at=now.isoformat(),
+            hold_until=(now + timedelta(minutes=HOLD_MINUTES.get(payload.payment, 0))).isoformat(),
+            test_mode=test_mode,
+        )
+        doc["orders"].append(o)
+        box["order"] = o
+
+    _mutate(db, org_id, day, change)
+    order: StoreWebOrder = box["order"]
+    whatsapp = settings.whatsapp
+
+    def attach(**fields):
+        def ch(doc: dict) -> None:
+            for o in doc["orders"]:
+                if o.id == order.id:
+                    for k, v in fields.items():
+                        setattr(o, k, v)
+                    box["order"] = o
+
+        _mutate(db, org_id, day, ch)
+
+    if payload.payment == "local":
+        attach(order_id=_create_gestor_order(db, org_id, order))
+        return _view(box["order"], whatsapp)
+
+    try:
+        if payload.payment == "cartao":
+            checkout = mercadopago.create_checkout(
+                mp["access_token"],
+                reference=order.id,
+                amount=total,
+                title=f"{org.name} - Pedido {order.code}",
+                return_url=_safe_return(payload.return_url, token),
+                expires_at=datetime.fromisoformat(order.hold_until).isoformat(timespec="milliseconds"),
+                idempotency_key=order.id,
+                test_mode=test_mode,
+            )
+            attach(checkout_url=checkout.url)
+        else:
+            charge = mercadopago.create_pix(
+                mp["access_token"],
+                reference=order.id,
+                amount=total,
+                payer_email=f"pedido.{order.id[:10]}@{slug}.pages.dev",
+                payer_name=order.name,
+                description=f"{org.name} - Pedido {order.code}",
+                idempotency_key=order.id,
+                test_mode=test_mode,
+            )
+            attach(mp_order_id=charge.id, pix_code=charge.pix_code, pix_url=charge.pix_url)
+    except PaymentProviderError:
+        attach(status="cancelado")
+        raise
+    return _view(box["order"], whatsapp)
+
+
+def _sync(db: Session, org_id: UUID, day: str, o: StoreWebOrder) -> StoreWebOrder:
+    """Pergunta ao Mercado Pago se pagou; pago → lança em Pedidos como pago."""
+    if o.status not in ("aguardando", "expirado") or o.payment == "local":
+        return o
+    mp = _mp_settings(db, org_id)
+    if not mp.get("access_token"):
+        return o
+    paid_id: str | None = None
+    try:
+        if o.payment == "cartao":
+            found = mercadopago.find_payment(mp["access_token"], o.id)
+            if found and found.paid and abs(found.amount - o.total) < 0.01:
+                paid_id = found.id
+        elif o.mp_order_id:
+            remote = mercadopago.get_order(mp["access_token"], o.mp_order_id)
+            if remote.paid and abs(remote.total_amount - o.total) < 0.01:
+                paid_id = o.mp_order_id
+    except PaymentProviderError:
+        return o
+    if paid_id is None:
+        if o.status == "aguardando" and o.hold_until <= datetime.now(UTC).isoformat():
+            o.status = "expirado"
+
+            def ch_exp(doc: dict) -> None:
+                for x in doc["orders"]:
+                    if x.id == o.id and x.status == "aguardando":
+                        x.status = "expirado"
+
+            _mutate(db, org_id, day, ch_exp)
+        return o
+    box: dict = {}
+
+    def ch(doc: dict) -> None:
+        for x in doc["orders"]:
+            if x.id == o.id and x.status in ("aguardando", "expirado"):
+                x.status = "pago"
+                x.paid_at = datetime.now(UTC).isoformat()
+                x.mp_payment_id = paid_id
+                box["new"] = x
+            if x.id == o.id:
+                box["order"] = x
+
+    _mutate(db, org_id, day, ch)
+    current: StoreWebOrder = box["order"]
+    if "new" in box and not current.order_id:
+        gestor_id = _create_gestor_order(db, org_id, current)
+
+        def ch2(doc: dict) -> None:
+            for x in doc["orders"]:
+                if x.id == o.id:
+                    x.order_id = gestor_id
+                    box["order"] = x
+
+        _mutate(db, org_id, day, ch2)
+    return box["order"]
+
+
+def _find(db: Session, org_id: UUID, token: str) -> tuple[str, StoreWebOrder]:
+    day = _day_from_token(token)
+    for o in _load(db, org_id, day):
+        if secrets.compare_digest(o.token, token):
+            return day, o
+    raise FestivalOrderError("Pedido não encontrado.")
+
+
+def get_public(db: Session, *, slug: str, token: str) -> PublicStoreWebOrder:
+    org, org_id = _org_for_slug(db, slug)
+    day, o = _find(db, org_id, token)
+    o = _sync(db, org_id, day, o)
+    return _view(o, _load_settings(org.settings).whatsapp)
+
+
+def cancel_public(db: Session, *, slug: str, token: str) -> PublicStoreWebOrder:
+    org, org_id = _org_for_slug(db, slug)
+    day, o = _find(db, org_id, token)
+    o = _sync(db, org_id, day, o)
+    if o.status == "aguardando":
+        mp = _mp_settings(db, org_id)
+        if o.payment == "pix" and o.mp_order_id and mp.get("access_token"):
+            mercadopago.cancel_order(mp["access_token"], o.mp_order_id)
+
+        def ch(doc: dict) -> None:
+            for x in doc["orders"]:
+                if x.id == o.id and x.status == "aguardando":
+                    x.status = "cancelado"
+
+        _mutate(db, org_id, day, ch)
+        o.status = "cancelado"
+    return _view(o, _load_settings(org.settings).whatsapp)
+
+
+def sync_recent(db: Session, *, organization_id: UUID) -> int:
+    """Chamado ao abrir Pedidos: confere pagamentos dos últimos 2 dias (caso o
+    cliente tenha fechado a página antes da confirmação). Devolve quantos
+    pedidos novos entraram."""
+    today = date.fromisoformat(today_brt())
+    added = 0
+    for back in (0, 1):
+        day = (today - timedelta(days=back)).isoformat()
+        for o in _load(db, organization_id, day):
+            if o.status in ("aguardando", "expirado") and o.payment != "local":
+                if _sync(db, organization_id, day, o).status == "pago":
+                    added += 1
+    return added

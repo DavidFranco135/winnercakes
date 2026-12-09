@@ -1,0 +1,99 @@
+import pytest
+from fastapi.testclient import TestClient
+
+from src.application.festival import use_cases as festival_use_cases
+from src.application.store import checkout
+from src.infrastructure import mercadopago
+from tests.api.conftest import auth_headers, register_user
+
+
+@pytest.fixture()
+def shop(client: TestClient, monkeypatch):
+    monkeypatch.setattr(festival_use_cases, "today_brt", lambda: "2026-12-05")
+    monkeypatch.setattr(checkout, "today_brt", lambda: "2026-12-05")
+    from src.application.store import use_cases as store_uc
+
+    monkeypatch.setattr(store_uc, "_today_brt", lambda: "2026-12-05")
+    store_uc._public_cache.clear()
+    festival_use_cases._rate.clear()
+    owner = register_user(client, organization_name="Bolos", email="dona@bolos.io")
+    headers = auth_headers(owner["access_token"])
+    org = client.get("/api/v1/organizations", headers=headers).json()[0]
+    base = f"/api/v1/organizations/{org['id']}"
+    cake = client.post(f"{base}/products", json={"name": "Bolo Ninho", "manual_price": 120, "materials": []}, headers=headers).json()
+    settings = client.get(f"{base}/store", headers=headers).json()["settings"]
+    settings.update(
+        checkout_enabled=True,
+        checkout_min_days=1,
+        locations=[{"name": "Retirada de encomendas", "address": "Alberto Coupey, 239 – Mutondo"}],
+        festivals=[{"date": "2026-12-09", "place": "Festival Bay Market - NIT", "time": "13h"}],
+    )
+    r = client.put(f"{base}/store", json=settings, headers=headers)
+    assert r.status_code == 200, r.text
+    store_uc._public_cache.clear()
+    return {"slug": org["slug"], "base": base, "headers": headers, "cake": cake}
+
+
+def _buy(client, slug, cake_id, **kw):
+    body = {"name": "Lia Souza", "phone": "(21) 98765-4321", "lines": [{"product_id": cake_id, "qty": 2}],
+            "payment": "local", "pickup": "Retirada de encomendas – Alberto Coupey, 239 – Mutondo",
+            "pickup_date": "2026-12-07"}
+    body.update(kw)
+    return client.post(f"/api/v1/public/stores/{slug}/checkout", json=body)
+
+
+def test_public_settings_and_pay_at_pickup(client: TestClient, shop):
+    slug = shop["slug"]
+    s = client.get(f"/api/v1/public/stores/{slug}").json()["settings"]
+    # Sem Mercado Pago: só "pagar na retirada".
+    assert s["checkout_methods"] == ["local"]
+    assert [o["label"] for o in s["pickup_options"]] == [
+        "Retirada de encomendas – Alberto Coupey, 239 – Mutondo",
+        "Festival Bay Market - NIT (09/12/2026)",
+    ]
+    # Antecedência mínima: amanhã em diante.
+    assert _buy(client, slug, shop["cake"]["id"], pickup_date="2026-12-05").status_code == 409
+    assert _buy(client, slug, shop["cake"]["id"], payment="pix").status_code == 409
+
+    r = _buy(client, slug, shop["cake"]["id"], notes="Escrever Feliz Aniversário")
+    assert r.status_code == 200, r.text
+    o = r.json()
+    assert o["status"] == "a_pagar" and o["total"] == 240 and o["code"] == "L-1"
+
+    # Entrou em Pedidos, com o cliente cadastrado e a data de retirada.
+    orders = client.get(f"{shop['base']}/orders", headers=shop["headers"]).json()
+    assert len(orders) == 1 and orders[0]["total_amount"] == 240 and orders[0]["status"] == "order"
+    assert "A PAGAR NA RETIRADA" in orders[0]["notes"] and "07/12/2026" in orders[0]["notes"]
+    customers = client.get(f"{shop['base']}/customers", headers=shop["headers"]).json()
+    assert customers[0]["name"] == "Lia Souza"
+
+    # Festival: a data é a do festival.
+    r = _buy(client, slug, shop["cake"]["id"], pickup="Festival Bay Market - NIT (09/12/2026)", pickup_date="", phone="21911112222")
+    assert r.status_code == 200 and r.json()["pickup_date"] == "2026-12-09"
+
+
+def test_pix_paid_goes_to_orders_as_paid(client: TestClient, shop, monkeypatch):
+    slug, base, headers = shop["slug"], shop["base"], shop["headers"]
+    client.put(f"{base}/payments/mercadopago", json={"access_token": "APP_USR-x-9999", "test_mode": True}, headers=headers)
+    from src.application.store import use_cases as store_uc
+
+    store_uc._public_cache.clear()
+    assert client.get(f"/api/v1/public/stores/{slug}").json()["settings"]["checkout_methods"] == ["pix", "cartao", "local"]
+    paid: set = set()
+    monkeypatch.setattr(mercadopago, "create_pix", lambda token, **kw: mercadopago.PixCharge(id="ORD7", pix_code="PIXCODE", pix_url="", status="action_required"))
+    monkeypatch.setattr(mercadopago, "get_order", lambda token, oid: mercadopago.OrderStatus(
+        status="processed" if paid else "action_required", status_detail="accredited" if paid else "waiting",
+        total_amount=240.0, external_reference=""))
+
+    o = _buy(client, slug, shop["cake"]["id"], payment="pix").json()
+    assert o["status"] == "aguardando" and o["pix_code"] == "PIXCODE"
+    assert client.get(f"{base}/orders", headers=headers).json() == []  # só entra quando pagar
+
+    paid.add(1)
+    # Cliente fechou a página: Pedidos confere sozinho.
+    assert client.post(f"{base}/checkout/sync", headers=headers).json() == {"added": 1}
+    view = client.get(f"/api/v1/public/stores/{slug}/checkout/{o['token']}").json()
+    assert view["status"] == "pago" and view["pix_code"] == ""
+    orders = client.get(f"{base}/orders", headers=headers).json()
+    assert len(orders) == 1 and orders[0]["status"] == "paid" and "PAGO pelo site (Pix)" in orders[0]["notes"]
+    assert client.post(f"{base}/checkout/sync", headers=headers).json() == {"added": 0}

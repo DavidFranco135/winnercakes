@@ -1,0 +1,51 @@
+"""Compra pelo site com retirada (pagamento por Pix, cartão ou na retirada)."""
+from uuid import UUID
+
+from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
+from sqlalchemy.orm import Session
+
+from src.application.store import checkout
+from src.domain.auth.roles import Role
+from src.domain.shared.exceptions import DomainError
+from src.interfaces.http.dependencies import get_db, require_org_role
+from src.interfaces.http.errors import as_http_exception
+from src.interfaces.http.v1.schemas import PublicStoreWebOrder, StoreCheckoutCreate
+
+router = APIRouter(prefix="/organizations/{organization_id}/checkout", tags=["checkout"])
+public_router = APIRouter(prefix="/public", tags=["public"])
+
+
+def _run(fn, response: Response | None = None):
+    if response is not None:
+        response.headers["Cache-Control"] = "no-store"
+    try:
+        return fn()
+    except DomainError as exc:
+        raise as_http_exception(exc) from exc
+    except ValueError as exc:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc)) from exc
+
+
+@public_router.post("/stores/{slug}/checkout", response_model=PublicStoreWebOrder)
+def create_checkout(
+    slug: str, payload: StoreCheckoutCreate, request: Request, db: Session = Depends(get_db)
+) -> PublicStoreWebOrder:
+    forwarded = request.headers.get("x-forwarded-for", "")
+    client = forwarded.split(",")[0].strip() or (request.client.host if request.client else "?")
+    return _run(lambda: checkout.create(db, slug=slug, payload=payload, client_key=client))
+
+
+@public_router.get("/stores/{slug}/checkout/{token}", response_model=PublicStoreWebOrder)
+def get_checkout(slug: str, token: str, response: Response, db: Session = Depends(get_db)):
+    return _run(lambda: checkout.get_public(db, slug=slug, token=token), response)
+
+
+@public_router.post("/stores/{slug}/checkout/{token}/cancel", response_model=PublicStoreWebOrder)
+def cancel_checkout(slug: str, token: str, db: Session = Depends(get_db)):
+    return _run(lambda: checkout.cancel_public(db, slug=slug, token=token))
+
+
+@router.post("/sync", dependencies=[Depends(require_org_role(Role.VIEWER))])
+def sync_checkout(organization_id: UUID, db: Session = Depends(get_db)) -> dict:
+    """Pedidos abre e confere pagamentos do site que ainda não entraram."""
+    return {"added": _run(lambda: checkout.sync_recent(db, organization_id=organization_id))}

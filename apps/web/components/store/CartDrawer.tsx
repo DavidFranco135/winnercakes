@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import type { OrderLine } from "@/lib/store";
 import type { DiscountRules } from "@/lib/store";
 import {
@@ -20,6 +20,8 @@ import { IconClose, IconMinus, IconPlus, IconTrash, IconWhatsapp } from "./ui";
 import { IMG_WIDTH, imgSrc } from "@/lib/img";
 import { maskPhone } from "@/lib/signup";
 import { InstallmentsLine, ProductionEta, TrustBadges } from "./extras";
+import { StoreCheckout } from "./StoreCheckout";
+import type { CheckoutMethod } from "@/lib/checkout";
 
 // when: para quando é a encomenda (data e horário, texto livre).
 // phone/birth: entram no cadastro do cliente (Clientes no gestor) ao enviar.
@@ -42,7 +44,10 @@ export function CartDrawer({
   badges,
   productionDays,
   rules,
+  checkout,
 }: {
+  // Compra com retirada pelo site (Pix, cartão ou pagar na retirada).
+  checkout?: { slug: string; methods: CheckoutMethod[]; pickups: { label: string; date: string }[]; minDays: number };
   open: boolean;
   lines: OrderLine[];
   storeName: string;
@@ -74,6 +79,7 @@ export function CartDrawer({
     };
   }, [open, onClose]);
 
+  const [paying, setPaying] = useState(false);
   if (!open) return null;
 
   const totals = computeTotals(lines, rules);
@@ -81,6 +87,11 @@ export function CartDrawer({
   // Sem acumular, quando a faixa do pedido vale ela substitui os descontos dos produtos.
   const tierReplacesItems = !!totals.tier && !rules?.stack;
   const anyOnRequest = lines.some((l) => l.product.price_on_request);
+  const canPay = Boolean(checkout && checkout.methods.length && checkout.pickups.length && lines.length && !anyOnRequest);
+  // Mesmo cálculo do servidor: preço com o desconto do produto.
+  const payTotal = Math.round(
+    lines.reduce((sum, l) => sum + l.qty * l.product.price * (1 - (l.product.discount_percent ?? 0) / 100), 0) * 100
+  ) / 100;
   const units = lines.reduce((sum, l) => sum + l.qty, 0);
   const href = whatsappLink(whatsapp, buildOrderMessage(storeName, lines, customer, rules));
 
@@ -311,6 +322,17 @@ export function CartDrawer({
               )}
               {total > 0 && <InstallmentsLine amount={total} className="-mt-2 text-right" />}
               <ProductionEta text={productionDays} variant="inline" className="text-xs" />
+              {canPay && (
+                <button
+                  onClick={() => setPaying(true)}
+                  className="fx-btn flex h-13 w-full items-center justify-center gap-2 rounded-full bg-[var(--accent)] px-6 py-3.5 text-sm font-semibold text-[var(--accent-ink)] shadow-lg transition hover:-translate-y-0.5 hover:brightness-105"
+                >
+                  🛍️ Pagar e retirar
+                  <span className="text-xs font-normal opacity-85">
+                    ({checkout!.methods.map((m) => (m === "pix" ? "Pix" : m === "cartao" ? "cartão" : "na retirada")).join(", ")})
+                  </span>
+                </button>
+              )}
               <a
                 href={href}
                 target="_blank"
@@ -328,8 +350,24 @@ export function CartDrawer({
                 Limpar pedido
               </button>
               <p className="text-center text-[11px] text-[var(--muted)]">
-                O valor final e o prazo são confirmados com você no WhatsApp.
+                {canPay
+                  ? "Pague pelo site e retire no local escolhido, ou combine tudo pelo WhatsApp."
+                  : "O valor final e o prazo são confirmados com você no WhatsApp."}
               </p>
+              {paying && checkout && (
+                <StoreCheckout
+                  slug={checkout.slug}
+                  lines={lines}
+                  total={payTotal}
+                  customer={customer}
+                  onCustomer={onCustomer}
+                  methods={checkout.methods}
+                  pickups={checkout.pickups}
+                  minDays={checkout.minDays}
+                  onClose={() => setPaying(false)}
+                  onDone={onClear}
+                />
+              )}
               <TrustBadges badges={badges} variant="compact" className="justify-center text-[var(--muted)]" />
             </footer>
           </>

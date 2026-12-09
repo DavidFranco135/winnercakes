@@ -1,0 +1,253 @@
+"use client";
+
+// Página do pedido feito pelo site com retirada: Pix (QR/copia e cola),
+// cartão (link do Mercado Pago) ou "pague na retirada". Atualiza sozinha.
+
+import { Suspense, useCallback, useEffect, useRef, useState } from "react";
+import { useSearchParams } from "next/navigation";
+import QRCode from "qrcode";
+import { ApiError } from "@/lib/api-client";
+import { brDate, cancelWebOrder, getWebOrder, saveWebOrder, type WebOrder } from "@/lib/checkout";
+import { formatBRL, themeVars, whatsappLink } from "@/lib/store";
+import { playChime, unlockChime } from "@/lib/chime";
+
+function useQr(text: string | null | undefined) {
+  const [url, setUrl] = useState("");
+  useEffect(() => {
+    if (!text) return;
+    let alive = true;
+    QRCode.toDataURL(text, { margin: 1, width: 520, errorCorrectionLevel: "M", color: { dark: "#1f1410", light: "#ffffff" } })
+      .then((u) => alive && setUrl(u))
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [text]);
+  return text ? url : "";
+}
+
+function Countdown({ until }: { until: string }) {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const id = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(id);
+  }, []);
+  const left = Math.max(0, new Date(until).getTime() - now);
+  return (
+    <span className="font-semibold tabular-nums">
+      {Math.floor(left / 60000)}:{String(Math.floor((left % 60000) / 1000)).padStart(2, "0")}
+    </span>
+  );
+}
+
+function Compra() {
+  const params = useSearchParams();
+  const slug = params.get("s") ?? "";
+  const token = params.get("t") ?? "";
+  const [order, setOrder] = useState<WebOrder | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [copied, setCopied] = useState(false);
+  const [canceling, setCanceling] = useState(false);
+
+  const load = useCallback(async () => {
+    if (!slug || !token) return;
+    try {
+      const o = await getWebOrder(slug, token);
+      setOrder(o);
+      setError(null);
+      saveWebOrder(slug, token, o.code);
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "Sem conexão. Tentando de novo…");
+    }
+  }, [slug, token]);
+
+  useEffect(() => {
+    let alive = true;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const tick = async () => {
+      await load();
+      if (alive) timer = setTimeout(tick, 4000);
+    };
+    tick();
+    return () => {
+      alive = false;
+      if (timer) clearTimeout(timer);
+    };
+  }, [load]);
+
+  const last = useRef<string | null>(null);
+  useEffect(() => {
+    if (!order) return;
+    if (last.current === "aguardando" && order.status === "pago") playChime();
+    last.current = order.status;
+  }, [order]);
+  useEffect(() => {
+    const on = () => unlockChime();
+    window.addEventListener("pointerdown", on, { once: true });
+    return () => window.removeEventListener("pointerdown", on);
+  }, []);
+
+  const pixQr = useQr(order?.status === "aguardando" && order.payment === "pix" ? order.pix_code : null);
+  const back = "/";
+
+  async function copyPix() {
+    if (!order?.pix_code) return;
+    try {
+      await navigator.clipboard.writeText(order.pix_code);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2500);
+    } catch {
+      window.prompt("Copie o código Pix:", order.pix_code);
+    }
+  }
+
+  async function cancel() {
+    if (!window.confirm("Cancelar este pedido?")) return;
+    setCanceling(true);
+    try {
+      setOrder(await cancelWebOrder(slug, token));
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "Sem conexão para cancelar agora.");
+    } finally {
+      setCanceling(false);
+    }
+  }
+
+  if (!slug || !token) return <p className="p-10 text-center">Link de pedido incompleto.</p>;
+
+  const notice =
+    order &&
+    whatsappLink(
+      order.whatsapp,
+      `Oi! Fiz o pedido ${order.code} pelo site (${order.lines.map((l) => `${l.qty}× ${l.name}`).join(", ")}). ` +
+        `Retirada: ${order.pickup} em ${brDate(order.pickup_date)}. ` +
+        (order.status === "pago" ? "Já está pago." : order.status === "a_pagar" ? "Vou pagar na retirada." : "")
+    );
+
+  return (
+    <div style={themeVars("vermelho", "winner")} className="min-h-screen bg-[var(--bg)] px-4 py-6 text-[var(--ink)]">
+      <div className="mx-auto max-w-md space-y-5">
+        <a href={back} className="text-sm text-[var(--muted)]">← Voltar para a loja</a>
+        {!order && !error && <p className="py-20 text-center text-[var(--muted)]">Carregando pedido…</p>}
+        {error && !order && <p className="rounded-2xl bg-red-50 p-4 text-sm text-red-700">{error}</p>}
+
+        {order && (
+          <div className="overflow-hidden rounded-[28px] border border-[var(--line)] bg-[var(--surface)] shadow-xl">
+            <div
+              className={`px-6 py-5 text-center ${
+                order.status === "pago"
+                  ? "bg-emerald-600 text-white"
+                  : order.status === "a_pagar"
+                    ? "bg-amber-500 text-white"
+                    : order.status === "aguardando"
+                      ? "bg-[var(--accent)] text-[var(--accent-ink)]"
+                      : "bg-neutral-200 text-neutral-700"
+              }`}
+            >
+              <p className="text-xs font-semibold uppercase tracking-[0.2em] opacity-80">Pedido</p>
+              <p className="font-[family-name:var(--font-display)] text-5xl font-bold">{order.code}</p>
+              <p className="mt-1 text-sm opacity-90">{order.name}</p>
+            </div>
+            <p className="border-b border-[var(--line)] bg-[var(--accent-soft)] px-6 py-3 text-center text-sm text-[var(--accent-text)]">
+              📍 Retirar em <b>{order.pickup}</b>
+              <br />📅 <b>{brDate(order.pickup_date)}</b>
+            </p>
+
+            <div className="space-y-5 p-6">
+              {order.status === "aguardando" && order.test_mode && (
+                <p className="rounded-xl bg-amber-100 p-3 text-xs text-amber-900">MODO TESTE: nenhum dinheiro é cobrado.</p>
+              )}
+              {order.status === "aguardando" && order.payment === "pix" && (
+                <>
+                  <p className="text-center text-sm">
+                    Pague o Pix para confirmar o pedido. O código vale por <Countdown until={order.hold_until} />.
+                  </p>
+                  {pixQr ? (
+                    // eslint-disable-next-line @next/next/no-img-element
+                    <img src={pixQr} alt="QR code do Pix" className="mx-auto w-64 rounded-2xl" />
+                  ) : (
+                    <div className="mx-auto h-64 w-64 animate-pulse rounded-2xl bg-[var(--accent-soft)]" />
+                  )}
+                  <button onClick={copyPix} className="w-full rounded-full bg-[var(--accent)] py-3.5 font-semibold text-[var(--accent-ink)]">
+                    {copied ? "Código copiado!" : "Copiar código Pix (copia e cola)"}
+                  </button>
+                  <p className="text-center text-xs text-[var(--muted)]">Esta tela muda sozinha quando o pagamento cair.</p>
+                </>
+              )}
+              {order.status === "aguardando" && order.payment === "cartao" && (
+                <>
+                  <p className="text-center text-sm">
+                    Pague com cartão para confirmar o pedido (vale por <Countdown until={order.hold_until} />).
+                  </p>
+                  {order.checkout_url && (
+                    <a href={order.checkout_url} className="block w-full rounded-full bg-[var(--accent)] py-3.5 text-center font-semibold text-[var(--accent-ink)]">
+                      💳 Pagar {formatBRL(order.total)} com cartão
+                    </a>
+                  )}
+                  <p className="text-center text-xs text-[var(--muted)]">
+                    Pagamento na página segura do Mercado Pago. Esta tela muda sozinha quando for aprovado.
+                  </p>
+                </>
+              )}
+              {order.status === "aguardando" && (
+                <button onClick={cancel} disabled={canceling} className="w-full text-center text-sm text-[var(--muted)] underline">
+                  Cancelar pedido
+                </button>
+              )}
+              {order.status === "pago" && (
+                <p className="text-center text-lg font-bold text-emerald-700">
+                  ✓ Pago! Na retirada, diga o código <span className="whitespace-nowrap">{order.code}</span>.
+                </p>
+              )}
+              {order.status === "a_pagar" && (
+                <p className="text-center text-lg font-bold text-amber-700">
+                  ✓ Pedido feito! Pague {formatBRL(order.total)} na retirada e diga o código {order.code}.
+                </p>
+              )}
+              {(order.status === "pago" || order.status === "a_pagar") && notice && order.whatsapp && (
+                <a
+                  href={notice}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="flex w-full items-center justify-center gap-2 rounded-full bg-[#25d366] py-3.5 font-semibold text-white"
+                >
+                  Avisar a loja no WhatsApp
+                </a>
+              )}
+              {(order.status === "expirado" || order.status === "cancelado") && (
+                <div className="space-y-3 text-center">
+                  <p className="text-sm">{order.status === "expirado" ? "O tempo para pagar acabou." : "Pedido cancelado."}</p>
+                  <a href={back} className="inline-block rounded-full bg-[var(--accent)] px-6 py-3 text-sm font-semibold text-[var(--accent-ink)]">
+                    Fazer outro pedido
+                  </a>
+                </div>
+              )}
+
+              <ul className="space-y-1 border-t border-[var(--line)] pt-4 text-sm">
+                {order.lines.map((l) => (
+                  <li key={l.product_id} className="flex justify-between gap-3">
+                    <span>{l.qty}× {l.name}</span>
+                    <span>{formatBRL(l.qty * l.price)}</span>
+                  </li>
+                ))}
+                <li className="flex justify-between pt-1 font-semibold">
+                  <span>Total</span>
+                  <span>{formatBRL(order.total)}</span>
+                </li>
+              </ul>
+            </div>
+          </div>
+        )}
+        {error && order && <p className="text-center text-xs text-[var(--muted)]">{error}</p>}
+      </div>
+    </div>
+  );
+}
+
+export default function CompraPage() {
+  return (
+    <Suspense fallback={<div className="min-h-screen bg-neutral-50" />}>
+      <Compra />
+    </Suspense>
+  );
+}
