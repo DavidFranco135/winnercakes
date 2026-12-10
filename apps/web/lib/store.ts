@@ -15,7 +15,17 @@ export type StoreHighlight = { title: string; text: string };
 // Um dia de Festival de Fatias: data (AAAA-MM-DD), local, horário e link do mapa.
 export type StoreFestival = { date: string; place: string; time?: string; note?: string; maps_url?: string };
 // Local fixo onde a loja costuma estar.
-export type StoreLocation = { name: string; address?: string; schedule?: string; maps_url?: string };
+export type StoreLocation = {
+  name: string;
+  address?: string;
+  schedule?: string;
+  maps_url?: string;
+  // Retirada de pedidos do site neste local (null = automático pelo nome
+  // "retirada"). Dias: 0 = domingo … 6 = sábado (vazio = todos).
+  pickup_enabled?: boolean | null;
+  pickup_weekdays?: number[];
+  pickup_hours?: string;
+};
 export type StoreFlavor = { name: string; photo_url?: string };
 export type StoreGalleryPhoto = { url: string; caption?: string };
 export type StoreFaq = { question: string; answer: string };
@@ -117,8 +127,18 @@ export type StoreSettings = {
   checkout_methods?: ("pix" | "cartao" | "local")[];
   checkout_min_days?: number;
   // Só na loja pública: onde dá para retirar (calculado pelo servidor).
-  pickup_options?: { label: string; date: string }[];
+  pickup_options?: PickupOption[];
 };
+
+export type PickupOption = {
+  label: string;
+  date: string; // festival: a retirada é nesse dia
+  hours?: string;
+  weekdays?: number[]; // 0 = domingo; vazio = todos
+  blocked_dates?: string[]; // dias de festival (retirada só lá)
+};
+
+export const WEEKDAY_SHORT = ["Dom", "Seg", "Ter", "Qua", "Qui", "Sex", "Sáb"];
 
 export type StoreAdminResponse = { slug: string; name: string; settings: StoreSettings };
 

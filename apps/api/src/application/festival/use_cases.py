@@ -68,8 +68,7 @@ HOLD_MINUTES_CARD = 20  # a página do cartão leva mais tempo que o Pix
 
 
 def _pickup_options(org, day: str) -> list[str]:
-    """Onde o cliente pode retirar: o(s) local(is) do festival de hoje e os
-    pontos de retirada cadastrados em Minha Loja → Locais (nome com "retirada")."""
+    """Onde retirar os pedidos do festival: só o(s) local(is) do festival de hoje."""
     settings = _load_settings(org.settings)
     address = {loc.name.strip(): loc.address.strip() for loc in settings.locations}
     options: list[str] = []
@@ -79,11 +78,7 @@ def _pickup_options(org, day: str) -> list[str]:
             label = f"{place} – {address[place]}" if address.get(place) else place
             if label not in options:
                 options.append(label)
-    for loc in settings.locations:
-        if "retirada" in loc.name.lower():
-            label = f"{loc.name.strip()} – {loc.address.strip()}" if loc.address.strip() else loc.name.strip()
-            if label not in options:
-                options.append(label)
+    # No dia do festival a retirada é só lá (a fábrica não segura fatias).
     return options
 
 

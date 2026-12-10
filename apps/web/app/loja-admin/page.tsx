@@ -7,6 +7,7 @@ import { apiFetch, ApiError, uploadImage } from "@/lib/api-client";
 import { formatCurrency } from "@/lib/format";
 import type { Product } from "@/lib/types";
 import type { StoreAdminResponse, StoreCakeTable, StoreFaq, StoreFestival, StoreFlavor, StoreGalleryPhoto, StoreLocation, StoreSettings } from "@/lib/store";
+import { WEEKDAY_SHORT } from "@/lib/store";
 import {
   ACCENTS,
   THEME_OPTIONS,
@@ -1119,8 +1120,10 @@ export default function LojaAdminPage() {
                 dia(s) depois do pedido (0 = no mesmo dia)
               </label>
               <p className="text-xs text-neutral-500">
-                Locais de retirada: os cadastrados em <b>Festivais e locais</b> com “Retirada” no nome (o cliente escolhe o dia)
-                e os próximos festivais (retira no dia do festival). Produtos com “preço a consultar” continuam só pelo WhatsApp.
+                Locais de retirada: os marcados com “🛍️ Aceita retirada de pedidos do site” em <b>Festivais e locais</b> (com os
+                dias e o horário de cada um) e os próximos festivais (retira no dia do festival). Em dia de festival, só no festival.
+                Quantidade limitada: use o <b>estoque</b> do produto (Produtos → Editar) — cada pedido do site desconta sozinho e,
+                ao zerar, aparece esgotado. Produtos com “preço a consultar” continuam só pelo WhatsApp.
               </p>
             </Card>
 
@@ -1908,6 +1911,52 @@ function FestivalEditor({
                 Apagar
               </button>
             </div>
+            {(() => {
+              const auto = /retirada/i.test(l.name);
+              const on = l.pickup_enabled ?? auto;
+              const set = (patch: Partial<StoreLocation>) =>
+                setLocations(locations.map((x, j) => (j === i ? { ...x, ...patch } : x)));
+              const days = l.pickup_weekdays ?? [];
+              return (
+                <div className="space-y-2 rounded-lg bg-neutral-900/60 p-3 sm:col-span-2">
+                  <label className="flex items-center gap-2 text-sm">
+                    <input type="checkbox" checked={on} onChange={(e) => set({ pickup_enabled: e.target.checked })} className="h-4 w-4" />
+                    🛍️ Aceita retirada de pedidos do site
+                  </label>
+                  {on && (
+                    <>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="mr-1 text-xs text-neutral-400">Dias:</span>
+                        {WEEKDAY_SHORT.map((label, d) => {
+                          const sel = days.includes(d);
+                          return (
+                            <button
+                              key={d}
+                              type="button"
+                              onClick={() => set({ pickup_weekdays: sel ? days.filter((x) => x !== d) : [...days, d].sort() })}
+                              className={`rounded-md border px-2 py-1 text-xs ${sel ? "border-blue-500 bg-blue-600/20 text-white" : "border-neutral-700 text-neutral-400"}`}
+                            >
+                              {label}
+                            </button>
+                          );
+                        })}
+                        <span className="text-[11px] text-neutral-500">{days.length ? "" : "(nenhum marcado = todos os dias)"}</span>
+                      </div>
+                      <input
+                        className={input}
+                        placeholder="Horário de retirada (ex.: 14h às 17h)"
+                        value={l.pickup_hours ?? ""}
+                        maxLength={80}
+                        onChange={(e) => set({ pickup_hours: e.target.value })}
+                      />
+                      <p className="text-[11px] text-neutral-500">
+                        Em dia de festival a retirada aqui fica bloqueada: nesses dias é só no festival.
+                      </p>
+                    </>
+                  )}
+                </div>
+              );
+            })()}
           </div>
         ))}
         {locations.length < 20 && (

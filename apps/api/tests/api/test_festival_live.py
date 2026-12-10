@@ -426,10 +426,8 @@ def test_pay_at_pickup_does_not_hold_and_counter_charges(client: TestClient, onl
 
     live = client.get(f"/api/v1/public/stores/{slug}/festival-live").json()["live"]
     assert live["pay_methods"] == ["pix", "cartao", "local"]
-    assert live["pickup_options"] == [
-        "Festival Nova Cidade - SG – José Correia Lima, 66",
-        "Retirada de encomendas – Alberto Coupey, 239 – Mutondo",
-    ]
+    # Dia de festival: retirada só no festival.
+    assert live["pickup_options"] == ["Festival Nova Cidade - SG – José Correia Lima, 66"]
 
     def order(payment, pickup, phone="21911112222"):
         return client.post(f"/api/v1/public/stores/{slug}/festival-orders", json={
@@ -437,12 +435,11 @@ def test_pay_at_pickup_does_not_hold_and_counter_charges(client: TestClient, onl
             "payment": payment, "pickup": pickup,
         })
 
-    # Mais de um local: precisa escolher.
-    assert order("local", "").status_code == 409
-    r = order("local", live["pickup_options"][1])
+    # Um local só: vale mesmo sem escolher.
+    r = order("local", "")
     assert r.status_code == 200, r.text
     o = r.json()
-    assert o["status"] == "a_pagar" and o["pix_code"] == "" and o["pickup"].startswith("Retirada")
+    assert o["status"] == "a_pagar" and o["pix_code"] == "" and o["pickup"].startswith("Festival")
     # Não segura fatias.
     festival_use_cases._public_cache.clear()
     live = client.get(f"/api/v1/public/stores/{slug}/festival-live").json()["live"]

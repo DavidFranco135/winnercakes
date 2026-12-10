@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 import type { OrderLine } from "@/lib/store";
-import type { DiscountRules } from "@/lib/store";
+import type { DiscountRules, PickupOption } from "@/lib/store";
 import {
   buildOrderMessage,
   computeTotals,
@@ -47,7 +47,7 @@ export function CartDrawer({
   checkout,
 }: {
   // Compra com retirada pelo site (Pix, cartão ou pagar na retirada).
-  checkout?: { slug: string; methods: CheckoutMethod[]; pickups: { label: string; date: string }[]; minDays: number };
+  checkout?: { slug: string; methods: CheckoutMethod[]; pickups: PickupOption[]; minDays: number };
   open: boolean;
   lines: OrderLine[];
   storeName: string;

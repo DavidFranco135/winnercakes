@@ -151,6 +151,7 @@ function Compra() {
             <p className="border-b border-[var(--line)] bg-[var(--accent-soft)] px-6 py-3 text-center text-sm text-[var(--accent-text)]">
               📍 Retirar em <b>{order.pickup}</b>
               <br />📅 <b>{brDate(order.pickup_date)}</b>
+              {order.pickup_hours ? <> · 🕑 <b>{order.pickup_hours}</b></> : null}
             </p>
 
             <div className="space-y-5 p-6">

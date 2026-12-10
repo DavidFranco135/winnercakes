@@ -97,3 +97,60 @@ def test_pix_paid_goes_to_orders_as_paid(client: TestClient, shop, monkeypatch):
     orders = client.get(f"{base}/orders", headers=headers).json()
     assert len(orders) == 1 and orders[0]["status"] == "paid" and "PAGO pelo site (Pix)" in orders[0]["notes"]
     assert client.post(f"{base}/checkout/sync", headers=headers).json() == {"added": 0}
+
+
+def test_pickup_days_hours_and_festival_block(client: TestClient, shop):
+    slug, base, headers = shop["slug"], shop["base"], shop["headers"]
+    settings = client.get(f"{base}/store", headers=headers).json()["settings"]
+    settings["locations"] = [
+        # Fábrica: só terça a sexta (2..5), das 14h às 17h.
+        {"name": "Fábrica", "address": "Alberto Coupey, 239", "pickup_enabled": True,
+         "pickup_weekdays": [2, 3, 4, 5], "pickup_hours": "14h às 17h"},
+        # Tem "retirada" no nome, mas foi desligado.
+        {"name": "Retirada antiga", "pickup_enabled": False},
+    ]
+    client.put(f"{base}/store", json=settings, headers=headers)
+    from src.application.store import use_cases as store_uc
+
+    store_uc._public_cache.clear()
+    opts = client.get(f"/api/v1/public/stores/{slug}").json()["settings"]["pickup_options"]
+    assert [o["label"] for o in opts] == ["Fábrica – Alberto Coupey, 239", "Festival Bay Market - NIT (09/12/2026)"]
+    assert opts[0]["hours"] == "14h às 17h" and opts[0]["weekdays"] == [2, 3, 4, 5]
+    assert opts[0]["blocked_dates"] == ["2026-12-09"]
+    cake = shop["cake"]["id"]
+    # 06/12/2026 é domingo: fábrica fechada.
+    r = _buy(client, slug, cake, pickup="Fábrica – Alberto Coupey, 239", pickup_date="2026-12-06")
+    assert r.status_code == 409 and "terça" in r.json()["detail"]
+    # 09/12 é quarta, mas tem festival: só lá.
+    r = _buy(client, slug, cake, pickup="Fábrica – Alberto Coupey, 239", pickup_date="2026-12-09")
+    assert r.status_code == 409 and "festival" in r.json()["detail"]
+    r = _buy(client, slug, cake, pickup="Fábrica – Alberto Coupey, 239", pickup_date="2026-12-08")
+    assert r.status_code == 200 and r.json()["pickup_hours"] == "14h às 17h"
+
+
+def test_limited_stock_takes_and_returns(client: TestClient, shop, monkeypatch):
+    slug, base, headers = shop["slug"], shop["base"], shop["headers"]
+    pid = shop["cake"]["id"]
+    product = client.get(f"{base}/products/{pid}", headers=headers).json()
+    product["stock_quantity"] = 3
+    r = client.put(f"{base}/products/{pid}", json={"stock_quantity": 3}, headers=headers)
+    if r.status_code >= 400:
+        r = client.patch(f"{base}/products/{pid}", json={"stock_quantity": 3}, headers=headers)
+    assert r.status_code < 300, r.text
+    stock = lambda: client.get(f"{base}/products/{pid}", headers=headers).json()["stock_quantity"]  # noqa: E731
+
+    assert _buy(client, slug, pid).status_code == 200  # 2 (pagar na retirada)
+    assert stock() == 1
+    r = _buy(client, slug, pid, phone="21922223333")
+    assert r.status_code == 409 and "só restam 1" in r.json()["detail"]
+
+    # Pix que não é pago devolve a quantidade.
+    client.put(f"{base}/payments/mercadopago", json={"access_token": "APP_USR-x-9999", "test_mode": True}, headers=headers)
+    monkeypatch.setattr(mercadopago, "create_pix", lambda token, **kw: mercadopago.PixCharge(id="O1", pix_code="P", pix_url="", status="action_required"))
+    monkeypatch.setattr(mercadopago, "cancel_order", lambda token, oid: None)
+    monkeypatch.setattr(mercadopago, "get_order", lambda token, oid: mercadopago.OrderStatus(
+        status="action_required", status_detail="waiting", total_amount=120.0, external_reference=""))
+    o = _buy(client, slug, pid, payment="pix", phone="21944445555", lines=[{"product_id": pid, "qty": 1}]).json()
+    assert stock() == 0
+    client.post(f"/api/v1/public/stores/{slug}/checkout/{o['token']}/cancel")
+    assert stock() == 1

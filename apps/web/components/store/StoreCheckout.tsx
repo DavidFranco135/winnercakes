@@ -14,7 +14,7 @@ import {
   webOrderHref,
   type CheckoutMethod,
 } from "@/lib/checkout";
-import { formatBRL, type OrderLine } from "@/lib/store";
+import { WEEKDAY_SHORT, formatBRL, type OrderLine, type PickupOption } from "@/lib/store";
 import { maskPhone } from "@/lib/signup";
 import type { CustomerInfo } from "./CartDrawer";
 
@@ -36,7 +36,7 @@ export function StoreCheckout({
   customer: CustomerInfo;
   onCustomer: (next: CustomerInfo) => void;
   methods: CheckoutMethod[];
-  pickups: { label: string; date: string }[];
+  pickups: PickupOption[];
   minDays: number;
   onClose: () => void;
   onDone: () => void;
@@ -49,6 +49,17 @@ export function StoreCheckout({
   const [error, setError] = useState<string | null>(null);
   const option = pickups.find((p) => p.label === pickup);
   const minDate = addDaysISO(minDays);
+  const weekdayOf = (iso: string) => new Date(`${iso}T12:00:00`).getDay();
+  const dayProblem =
+    option && !option.date && day
+      ? day < minDate
+        ? `Retirada a partir de ${minDate.split("-").reverse().join("/")}.`
+        : option.blocked_dates?.includes(day)
+          ? "Nesse dia tem festival: a retirada é só lá. Escolha outro dia ou o festival."
+          : option.weekdays?.length && !option.weekdays.includes(weekdayOf(day))
+            ? `Nesse local a retirada é só: ${option.weekdays.map((d) => WEEKDAY_SHORT[d]).join(", ")}.`
+            : ""
+      : "";
 
   useEffect(() => {
     const prev = document.body.style.overflow;
@@ -66,6 +77,7 @@ export function StoreCheckout({
     if ((customer.phone ?? "").replace(/\D/g, "").length < 10) return setError("Confira o WhatsApp com DDD.");
     if (!option) return setError("Escolha onde você vai retirar.");
     if (!option.date && !day) return setError("Escolha o dia da retirada.");
+    if (!option.date && dayProblem) return setError(dayProblem);
     setBusy(true);
     const notes = [
       ...lines.filter((l) => l.note.trim()).map((l) => `${l.product.name}: ${l.note.trim()}`),
@@ -154,7 +166,15 @@ export function StoreCheckout({
               className={`flex cursor-pointer items-start gap-3 rounded-2xl border px-4 py-3 text-sm transition ${pickup === p.label ? "border-[var(--accent)] bg-[var(--accent-soft)]" : "border-[var(--line)]"}`}
             >
               <input type="radio" name="pickup" checked={pickup === p.label} onChange={() => setPickup(p.label)} className="mt-0.5 accent-[var(--accent)]" />
-              <span>📍 {p.label}</span>
+              <span>
+                📍 {p.label}
+                {!p.date && (p.weekdays?.length || p.hours) && (
+                  <span className="mt-0.5 block text-xs text-[var(--muted)]">
+                    {p.weekdays?.length ? p.weekdays.map((d) => WEEKDAY_SHORT[d]).join(", ") : "Todos os dias"}
+                    {p.hours ? ` · ${p.hours}` : ""}
+                  </span>
+                )}
+              </span>
             </label>
           ))}
         </fieldset>
@@ -162,6 +182,11 @@ export function StoreCheckout({
           <label className="block space-y-1.5">
             <span className="text-sm font-semibold">Dia da retirada</span>
             <input type="date" min={minDate} value={day} onChange={(e) => setDay(e.target.value)} className={field} />
+            {dayProblem ? (
+              <span className="block text-xs text-red-600">{dayProblem}</span>
+            ) : option.hours ? (
+              <span className="block text-xs text-[var(--muted)]">Horário de retirada: {option.hours}</span>
+            ) : null}
           </label>
         )}
 

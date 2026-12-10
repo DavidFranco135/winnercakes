@@ -34,7 +34,11 @@ from src.application.orders.use_cases import (
 from src.application.store.use_cases import _load_settings, get_public_store
 from src.domain.shared.exceptions import FestivalOrderError, PaymentProviderError
 from src.infrastructure import mercadopago
-from src.infrastructure.repositories import CustomerRepository, FestivalLiveRepository
+from src.infrastructure.repositories import (
+    CustomerRepository,
+    FestivalLiveRepository,
+    ProductRepository,
+)
 from src.interfaces.http.v1.schemas import (
     PickupOption,
     PublicStoreWebOrder,
@@ -45,6 +49,18 @@ from src.interfaces.http.v1.schemas import (
 
 HOLD_MINUTES = {"pix": 30, "cartao": 40}
 _PAY_LABEL = {"pix": "Pix", "cartao": "Cartão", "local": "Na retirada"}
+_WEEKDAY = ["domingo", "segunda", "terça", "quarta", "quinta", "sexta", "sábado"]
+
+
+def is_pickup_point(loc) -> bool:
+    """Ponto de retirada: ligado no local, ou (sem escolha) nome com "retirada"."""
+    if loc.pickup_enabled is not None:
+        return bool(loc.pickup_enabled)
+    return "retirada" in loc.name.lower()
+
+
+def _weekday(iso: str) -> int:
+    return (date.fromisoformat(iso).weekday() + 1) % 7  # 0 = domingo
 
 
 def _key(day: str) -> str:
@@ -73,16 +89,25 @@ def allowed_methods(settings, mp_ok: bool) -> list[str]:
 
 
 def pickup_options(settings, today: str) -> list[PickupOption]:
-    """Pontos de retirada (Locais com "retirada" no nome, qualquer data) e os
-    próximos festivais (retira no festival, na data dele)."""
+    """Pontos de retirada (com dias e horário de cada um) e os próximos
+    festivais (retira no festival, na data dele). Em dia de festival a
+    retirada é só no festival: os pontos ficam bloqueados nessas datas."""
     first = (date.fromisoformat(today) + timedelta(days=settings.checkout_min_days)).isoformat()
     last = (date.fromisoformat(today) + timedelta(days=60)).isoformat()
     address = {loc.name.strip(): loc.address.strip() for loc in settings.locations}
+    festival_days = sorted({f.date for f in settings.festivals if f.date >= today})
     options: list[PickupOption] = []
     for loc in settings.locations:
-        if "retirada" in loc.name.lower():
+        if is_pickup_point(loc):
             label = f"{loc.name.strip()} – {loc.address.strip()}" if loc.address.strip() else loc.name.strip()
-            options.append(PickupOption(label=label))
+            options.append(
+                PickupOption(
+                    label=label,
+                    hours=loc.pickup_hours.strip(),
+                    weekdays=list(loc.pickup_weekdays),
+                    blocked_dates=festival_days,
+                )
+            )
     for f in sorted(settings.festivals, key=lambda f: (f.date, f.time)):
         if first <= f.date <= last and f.place.strip():
             place = f.place.strip()
@@ -102,6 +127,7 @@ def _view(o: StoreWebOrder, whatsapp: str) -> PublicStoreWebOrder:
         payment=o.payment,
         pickup=o.pickup,
         pickup_date=o.pickup_date,
+        pickup_hours=o.pickup_hours,
         status=o.status,
         hold_until=o.hold_until,
         paid_at=o.paid_at,
@@ -227,6 +253,12 @@ def create(db: Session, *, slug: str, payload: StoreCheckoutCreate, client_key: 
     latest = (date.fromisoformat(day) + timedelta(days=120)).isoformat()
     if not pickup_date or not (earliest <= pickup_date <= latest):
         raise FestivalOrderError(f"Escolha uma data de retirada a partir de {_br(earliest)}.")
+    if not option.date:
+        if pickup_date in option.blocked_dates:
+            raise FestivalOrderError("Nesse dia tem festival: a retirada é só lá. Escolha outro dia ou o festival.")
+        if option.weekdays and _weekday(pickup_date) not in option.weekdays:
+            days = ", ".join(_WEEKDAY[d] for d in option.weekdays)
+            raise FestivalOrderError(f"A retirada nesse local é só: {days}.")
 
     # Preço sempre do catálogo público (com os descontos do produto/promoção).
     catalog = {str(p.id): p for p in get_public_store(db, slug=slug).products}
@@ -242,6 +274,63 @@ def create(db: Session, *, slug: str, payload: StoreCheckoutCreate, client_key: 
     if len(phone) < 10:
         raise FestivalOrderError("Confira o número do WhatsApp.")
 
+    # Quantidade limitada (estoque do produto): desconta já; volta se não pagar.
+    taken = _take_stock(db, org_id, lines)
+    try:
+        return _create_order(db, org, org_id, slug, settings, payload, option, pickup_date, lines, total, phone, mp, taken)
+    except Exception:
+        _release_stock(db, org_id, taken)
+        raise
+
+
+def _take_stock(db: Session, org_id: UUID, lines: list[StoreCheckoutLine]) -> dict[str, int]:
+    want: dict[str, int] = {}
+    names: dict[str, str] = {}
+    for line in lines:
+        want[line.product_id] = want.get(line.product_id, 0) + line.qty
+        names[line.product_id] = line.name
+    repo = ProductRepository(db)
+    products = {}
+    for pid, qty in want.items():
+        product = repo.get(org_id, UUID(pid))
+        if product is None or product.stock_quantity is None:
+            continue
+        if product.stock_quantity < qty:
+            left = product.stock_quantity
+            raise FestivalOrderError(
+                f"{names[pid]}: esgotado." if left <= 0 else f"{names[pid]}: só restam {left}."
+            )
+        products[pid] = (product, qty)
+    taken: dict[str, int] = {}
+    for pid, (product, qty) in products.items():
+        product.stock_quantity = product.stock_quantity - qty
+        taken[pid] = qty
+    if taken:
+        db.commit()
+        _clear_public(db, org_id)
+    return taken
+
+
+def _release_stock(db: Session, org_id: UUID, taken: dict[str, int]) -> None:
+    if not taken:
+        return
+    repo = ProductRepository(db)
+    for pid, qty in taken.items():
+        product = repo.get(org_id, UUID(pid))
+        if product is not None and product.stock_quantity is not None:
+            product.stock_quantity = product.stock_quantity + qty
+    db.commit()
+    _clear_public(db, org_id)
+
+
+def _clear_public(db: Session, org_id: UUID) -> None:
+    from src.application.store import use_cases as store_use_cases
+
+    store_use_cases._public_cache.clear()
+
+
+def _create_order(db, org, org_id, slug, settings, payload, option, pickup_date, lines, total, phone, mp, taken):
+    day = today_brt()
     now = datetime.now(UTC)
     order_id = secrets.token_hex(12)
     token = day.replace("-", "") + secrets.token_urlsafe(24)
@@ -262,6 +351,8 @@ def create(db: Session, *, slug: str, payload: StoreCheckoutCreate, client_key: 
             payment=payload.payment,
             pickup=option.label,
             pickup_date=pickup_date,
+            pickup_hours=option.hours,
+            stock_taken=taken,
             notes=" ".join(payload.notes.split()),
             status="a_pagar" if payload.payment == "local" else "aguardando",
             created_at=now.isoformat(),
@@ -315,7 +406,7 @@ def create(db: Session, *, slug: str, payload: StoreCheckoutCreate, client_key: 
             )
             attach(mp_order_id=charge.id, pix_code=charge.pix_code, pix_url=charge.pix_url)
     except PaymentProviderError:
-        attach(status="cancelado")
+        attach(status="cancelado", stock_taken={})
         raise
     return _view(box["order"], whatsapp)
 
@@ -343,18 +434,28 @@ def _sync(db: Session, org_id: UUID, day: str, o: StoreWebOrder) -> StoreWebOrde
         if o.status == "aguardando" and o.hold_until <= datetime.now(UTC).isoformat():
             o.status = "expirado"
 
+            freed: dict = {}
+
             def ch_exp(doc: dict) -> None:
                 for x in doc["orders"]:
                     if x.id == o.id and x.status == "aguardando":
                         x.status = "expirado"
+                        freed.update(x.stock_taken)
+                        x.stock_taken = {}
 
             _mutate(db, org_id, day, ch_exp)
+            _release_stock(db, org_id, freed)
         return o
     box: dict = {}
+
+    retake: dict = {}
 
     def ch(doc: dict) -> None:
         for x in doc["orders"]:
             if x.id == o.id and x.status in ("aguardando", "expirado"):
+                if x.status == "expirado":
+                    # Pagou depois do prazo: o estoque tinha voltado; desconta de novo.
+                    retake.update({line.product_id: line.qty for line in x.lines})
                 x.status = "pago"
                 x.paid_at = datetime.now(UTC).isoformat()
                 x.mp_payment_id = paid_id
@@ -363,6 +464,14 @@ def _sync(db: Session, org_id: UUID, day: str, o: StoreWebOrder) -> StoreWebOrde
                 box["order"] = x
 
     _mutate(db, org_id, day, ch)
+    if retake:
+        repo = ProductRepository(db)
+        for pid, qty in retake.items():
+            product = repo.get(org_id, UUID(pid))
+            if product is not None and product.stock_quantity is not None:
+                product.stock_quantity = max(0, product.stock_quantity - qty)
+        db.commit()
+        _clear_public(db, org_id)
     current: StoreWebOrder = box["order"]
     if "new" in box and not current.order_id:
         gestor_id = _create_gestor_order(db, org_id, current)
@@ -401,12 +510,17 @@ def cancel_public(db: Session, *, slug: str, token: str) -> PublicStoreWebOrder:
         if o.payment == "pix" and o.mp_order_id and mp.get("access_token"):
             mercadopago.cancel_order(mp["access_token"], o.mp_order_id)
 
+        freed: dict = {}
+
         def ch(doc: dict) -> None:
             for x in doc["orders"]:
                 if x.id == o.id and x.status == "aguardando":
                     x.status = "cancelado"
+                    freed.update(x.stock_taken)
+                    x.stock_taken = {}
 
         _mutate(db, org_id, day, ch)
+        _release_stock(db, org_id, freed)
         o.status = "cancelado"
     return _view(o, _load_settings(org.settings).whatsapp)
 

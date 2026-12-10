@@ -823,6 +823,16 @@ class StoreLocation(BaseModel):
     address: str = Field(default="", max_length=240)
     schedule: str = Field(default="", max_length=160)
     maps_url: str = Field(default="", max_length=600)
+    # Retirada de pedidos do site neste local. None = automático (nome com
+    # "retirada"). Dias: 0 = domingo … 6 = sábado (vazio = todos os dias).
+    pickup_enabled: bool | None = None
+    pickup_weekdays: list[int] = Field(default_factory=list, max_length=7)
+    pickup_hours: str = Field(default="", max_length=80)
+
+    @field_validator("pickup_weekdays")
+    @classmethod
+    def _weekdays(cls, v: list[int]) -> list[int]:
+        return sorted({d for d in v if 0 <= d <= 6})
 
 
 # Loja recém-criada já abre pronta: capa do Festival de Fatias, os dois locais
@@ -1324,6 +1334,9 @@ class PickupOption(BaseModel):
 
     label: str
     date: str = ""  # preenchido quando é um festival: a retirada é nesse dia
+    hours: str = ""  # horário de retirada no ponto (ex.: "14h às 17h")
+    weekdays: list[int] = Field(default_factory=list)  # 0 = domingo; vazio = todos
+    blocked_dates: list[str] = Field(default_factory=list)  # dias de festival
 
 
 class StoreCheckoutLineIn(BaseModel):
@@ -1364,6 +1377,7 @@ class StoreWebOrder(BaseModel):
     payment: Literal["pix", "cartao", "local"]
     pickup: str
     pickup_date: str
+    pickup_hours: str = ""
     notes: str = ""
     status: Literal["aguardando", "pago", "a_pagar", "cancelado", "expirado"] = "aguardando"
     created_at: str
@@ -1376,6 +1390,7 @@ class StoreWebOrder(BaseModel):
     pix_url: str = ""
     checkout_url: str = ""
     test_mode: bool = False
+    stock_taken: dict[str, int] = Field(default_factory=dict)  # devolve se não pagar
 
 
 class PublicStoreWebOrder(BaseModel):
@@ -1387,6 +1402,7 @@ class PublicStoreWebOrder(BaseModel):
     payment: str
     pickup: str
     pickup_date: str
+    pickup_hours: str = ""
     status: str
     hold_until: str
     paid_at: str | None = None

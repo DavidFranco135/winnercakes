@@ -19,6 +19,7 @@ export type WebOrder = {
   payment: CheckoutMethod;
   pickup: string;
   pickup_date: string;
+  pickup_hours?: string;
   status: "aguardando" | "pago" | "a_pagar" | "cancelado" | "expirado";
   hold_until: string;
   paid_at: string | null;
