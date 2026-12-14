@@ -177,7 +177,7 @@ def test_limited_stock_takes_and_returns(client: TestClient, shop, monkeypatch):
 
 
 def test_builder_kit_prices_choices_lead_and_daily_limit(client: TestClient, shop, monkeypatch):
-    monkeypatch.setattr(checkout, "_check_rate", lambda key: None)
+    monkeypatch.setattr(checkout, "_check_rate", lambda key, limit=None: None)
     slug, base, headers = shop["slug"], shop["base"], shop["headers"]
     kit = client.post(f"{base}/products", json={"name": "Kit Festa", "manual_price": 100, "materials": []}, headers=headers).json()
     settings = client.get(f"{base}/store", headers=headers).json()["settings"]
@@ -277,7 +277,7 @@ def test_live_panel_backfills_old_orders(client: TestClient, shop):
 
 
 def test_coupons(client: TestClient, shop, monkeypatch):
-    monkeypatch.setattr(checkout, "_check_rate", lambda key: None)
+    monkeypatch.setattr(checkout, "_check_rate", lambda key, limit=None: None)
     slug, base, headers = shop["slug"], shop["base"], shop["headers"]
     from src.application.store import use_cases as store_uc
 
@@ -318,7 +318,7 @@ def test_coupons(client: TestClient, shop, monkeypatch):
 
 
 def test_delivery_by_neighborhood_and_couriers(client: TestClient, shop, monkeypatch):
-    monkeypatch.setattr(checkout, "_check_rate", lambda key: None)
+    monkeypatch.setattr(checkout, "_check_rate", lambda key, limit=None: None)
     slug, base, headers = shop["slug"], shop["base"], shop["headers"]
     from src.application.store import use_cases as store_uc
 
@@ -387,3 +387,68 @@ def test_delivery_by_neighborhood_and_couriers(client: TestClient, shop, monkeyp
     o2 = _buy(client, slug, pid, **{**deliv, "slot": "14h às 18h", "pickup_date": "2026-12-08"},
               lines=[{"product_id": pid, "qty": 4}], phone="21933334444").json()
     assert o2["delivery_fee"] == 0 and o2["total"] == 480
+
+
+def test_rate_limits_by_kind():
+    """Entregador faz muitas ações num dia; endereço compartilhado no 4G não pode travar."""
+    import pytest
+
+    from src.domain.shared.exceptions import TooManyRequestsError
+
+    festival_use_cases._rate.clear()
+    for _ in range(20):
+        festival_use_cases._check_rate("loja:x:1.2.3.4")
+    with pytest.raises(TooManyRequestsError):
+        festival_use_cases._check_rate("loja:x:1.2.3.4")
+    for _ in range(100):
+        festival_use_cases._check_rate("entregador:x:c1", 120)
+    festival_use_cases._rate.clear()
+
+
+def test_cart_tiers_match_the_cart(client: TestClient, shop, monkeypatch):
+    """Desconto por valor do pedido: o "Pagar e retirar" cobra o mesmo que o carrinho mostra."""
+    monkeypatch.setattr(checkout, "_check_rate", lambda key, limit=None: None)
+    from src.application.store import use_cases as store_uc
+
+    slug, base, headers = shop["slug"], shop["base"], shop["headers"]
+    pid = shop["cake"]["id"]
+    settings = client.get(f"{base}/store", headers=headers).json()["settings"]
+    settings.update(cart_tiers=[{"min_total": 200, "percent": 10}], product_discounts={pid: 5}, discounts_stack=False)
+    assert client.put(f"{base}/store", json=settings, headers=headers).status_code == 200
+    store_uc._public_cache.clear()
+    o = _buy(client, slug, pid).json()  # 2 × 120: cheio 240, com 5% = 228, faixa 10% sobre o cheio = 216
+    assert o["total"] == 216 and o["tier_discount"] == 12
+    order = client.get(f"{base}/orders", headers=headers).json()[0]
+    assert order["total_amount"] == 216 and "10% OFF no pedido" in order["notes"]
+    settings["discounts_stack"] = True
+    client.put(f"{base}/store", json=settings, headers=headers)
+    store_uc._public_cache.clear()
+    o = _buy(client, slug, pid, phone="21900009999").json()  # acumulando: 228 × 0,9 = 205,20
+    assert o["total"] == 205.2
+    # Abaixo do mínimo: sem faixa.
+    o = _buy(client, slug, pid, lines=[{"product_id": pid, "qty": 1}], phone="21900008888").json()
+    assert o["total"] == 114 and o["tier_discount"] == 0
+
+
+def test_cancel_frees_delivery_slot_and_coupon(client: TestClient, shop, monkeypatch):
+    monkeypatch.setattr(checkout, "_check_rate", lambda key, limit=None: None)
+    from src.application.store import use_cases as store_uc
+
+    slug, base, headers = shop["slug"], shop["base"], shop["headers"]
+    pid = shop["cake"]["id"]
+    settings = client.get(f"{base}/store", headers=headers).json()["settings"]
+    settings.update(delivery_enabled=True, delivery_weekdays=[1], delivery_zones=[{"name": "Mutondo", "fee": 8}],
+                    delivery_slots=[{"label": "14h às 18h", "capacity": 1}],
+                    coupons=[{"code": "UNICO", "kind": "fixed", "value": 10, "max_uses": 1, "once_per_customer": False}])
+    client.put(f"{base}/store", json=settings, headers=headers)
+    store_uc._public_cache.clear()
+    deliv = dict(fulfillment="delivery", pickup="", zone="Mutondo", street="Rua A", number="1", slot="14h às 18h",
+                 pickup_date="2026-12-07", coupon="UNICO")
+    assert _buy(client, slug, pid, **deliv).status_code == 200
+    r = _buy(client, slug, pid, **{**deliv, "coupon": ""}, phone="21900007777")
+    assert r.status_code == 409  # faixa lotada
+    oid = client.get(f"{base}/orders", headers=headers).json()[0]["id"]
+    client.patch(f"{base}/orders/{oid}", json={"status": "cancelled"}, headers=headers)
+    # Cancelou: a faixa e o cupom voltam.
+    r = _buy(client, slug, pid, **deliv, phone="21900006666")
+    assert r.status_code == 200, r.text

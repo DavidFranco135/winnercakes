@@ -431,16 +431,19 @@ def save_mp_settings(
 # ---------------------------------------------------------------------------
 
 _RATE_WINDOW_SECONDS = 600
-_RATE_MAX = 6
+_RATE_MAX = 20
 _rate: dict[str, list[float]] = {}
 _last_sync: dict[str, float] = {}
 _SYNC_EVERY_SECONDS = 3.0
 
 
-def _check_rate(key: str) -> None:
+def _check_rate(key: str, limit: int | None = None) -> None:
+    """Limite de tentativas por endereço (ou por entregador) a cada 10 min.
+    No 4G muita gente sai pelo mesmo endereço, então o limite não pode ser baixo
+    demais (num festival cheio, clientes diferentes contam juntos)."""
     now = time.monotonic()
     hits = [t for t in _rate.get(key, []) if now - t < _RATE_WINDOW_SECONDS]
-    if len(hits) >= _RATE_MAX:
+    if len(hits) >= (limit or _RATE_MAX):
         raise TooManyRequestsError("Muitos pedidos seguidos. Espere alguns minutos.")
     hits.append(now)
     _rate[key] = hits

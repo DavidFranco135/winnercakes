@@ -972,25 +972,32 @@ _DEFAULT_CAKE_TABLES = [
 ]
 
 _DEFAULT_FLAVORS = [
-    ("Chocolatuda", "/brand/sabores/chocolatuda.jpg"),
-    ("Maracujá com chocolate", "/brand/sabores/maracuja-com-chocolate.jpg"),
-    ("Matilda cake", "/brand/sabores/matilda-cake.jpg"),
-    ("Abacaxi com coco", "/brand/sabores/abacaxi-com-coco.jpg"),
-    ("Abacaxi com ninho", "/brand/sabores/abacaxi-com-ninho.jpg"),
-    ("Abacaxi com doce de leite", "/brand/sabores/abacaxi-com-doce-de-leite.jpg"),
-    ("Bolo pudim", "/brand/sabores/bolo-pudim.jpg"),
-    ("Olho de sogra", "/brand/sabores/olho-de-sogra.jpg"),
-    ("Nozes", "/brand/sabores/nozes.jpg"),
-    ("Rafaello", "/brand/sabores/rafaello.jpg"),
-    ("Doce de leite crocante", "/brand/sabores/doce-de-leite-crocante.jpg"),
+    ("Prestígio com brownie", "/brand/sabores/prestigio-com-brownie.jpg"),
     ("Ninho com Nutella", "/brand/sabores/ninho-com-nutella.jpg"),
-    ("Maracujá com ninho", "/brand/sabores/maracuja-com-ninho.jpg"),
-    ("Morango com ninho", "/brand/sabores/morango-com-ninho.jpg"),
-    ("Maracujá com morango", "/brand/sabores/maracuja-com-morango.jpg"),
-    ("Morango com chocolate", "/brand/sabores/morango-com-chocolate.jpg"),
-    ("Ovomaltine", "/brand/sabores/ovomaltine.jpg"),
-    ("Kinder Bueno", "/brand/sabores/kinder-bueno.jpg"),
+    ("Cajuzinho", "/brand/sabores/cajuzinho.jpg"),
     ("Ferrero Rocher", "/brand/sabores/ferrero-rocher.jpg"),
+    ("Bolo sensação", "/brand/sabores/bolo-sensacao.jpg"),
+    ("Maracutella", "/brand/sabores/maracutella.jpg"),
+    ("Pudim de ninho com frutas vermelhas", "/brand/sabores/pudim-de-ninho-frutas-vermelhas.jpg"),
+    ("Torta salgada", "/brand/sabores/torta-salgada.jpg"),
+    ("Torta brownie", "/brand/sabores/torta-brownie.jpg"),
+    ("Suprema de brownie", "/brand/sabores/suprema-de-brownie.jpg"),
+    ("Palha italiana", "/brand/sabores/palha-italiana.jpg"),
+    ("Red velvet", "/brand/sabores/red-velvet.jpg"),
+    ("Nozes com doce de leite", "/brand/sabores/nozes-com-doce-de-leite.jpg"),
+    ("Nozes", "/brand/sabores/nozes.jpg"),
+    ("Bolo pudim", "/brand/sabores/bolo-pudim.jpg"),
+    ("Kinder Bueno", "/brand/sabores/kinder-bueno.jpg"),
+    ("Rafaello", "/brand/sabores/rafaello.jpg"),
+    ("Floresta negra", "/brand/sabores/floresta-negra.jpg"),
+    ("Matilda cake", "/brand/sabores/matilda-cake.jpg"),
+    ("Chocolatuda", "/brand/sabores/chocolatuda.jpg"),
+    ("Maramorango", "/brand/sabores/maramorango.jpg"),
+    ("Maracujá com chocolate", "/brand/sabores/maracuja-com-chocolate.jpg"),
+    ("Olho de sogra", "/brand/sabores/olho-de-sogra.jpg"),
+    ("2 amores com Nutella", "/brand/sabores/2-amores-com-nutella.jpg"),
+    ("Abacaxi com coco", "/brand/sabores/abacaxi-com-coco.jpg"),
+    ("Morango com ninho", "/brand/sabores/morango-com-ninho.jpg"),
 ]
 _DEFAULT_GALLERY = [
     ("/brand/galeria/bolo-red-velvet.jpg", "Red velvet com morangos"),
@@ -1641,6 +1648,8 @@ class StoreWebOrder(BaseModel):
     limit_taken: dict[str, int] = Field(default_factory=dict)  # vagas do dia de retirada
     # Devolvido ao estoque porque o pedido foi cancelado em Pedidos (reabrir desconta de novo).
     stock_returned: dict[str, int] = Field(default_factory=dict)
+    tier_discount: float = 0  # desconto por valor do pedido (faixas de Minha Loja)
+    tier_label: str = ""
     fulfillment: Literal["pickup", "delivery"] = "pickup"
     zone: str = ""
     address: str = ""  # rua, número, complemento, referência
@@ -1676,6 +1685,8 @@ class PublicStoreWebOrder(BaseModel):
     whatsapp: str = ""  # da loja, para o cliente avisar
     coupon: str = ""
     discount: float = 0
+    tier_discount: float = 0
+    tier_label: str = ""
     fulfillment: str = "pickup"
     address: str = ""
     delivery_fee: float = 0

@@ -30,6 +30,8 @@ export type WebOrder = {
   whatsapp: string;
   coupon?: string;
   discount?: number;
+  tier_discount?: number;
+  tier_label?: string;
   fulfillment?: "pickup" | "delivery";
   address?: string;
   delivery_fee?: number;

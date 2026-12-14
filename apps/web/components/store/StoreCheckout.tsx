@@ -39,6 +39,7 @@ export function StoreCheckout({
   minDays,
   coupons = false,
   delivery = null,
+  tierOff = null,
   onClose,
   onDone,
 }: {
@@ -52,6 +53,7 @@ export function StoreCheckout({
   minDays: number;
   coupons?: boolean;
   delivery?: DeliveryInfo | null;
+  tierOff?: { amount: number; label: string } | null;
   onClose: () => void;
   onDone: () => void;
 }) {
@@ -171,6 +173,13 @@ export function StoreCheckout({
       saveWebOrder(slug, order.token, order.code);
       if (delivering) onCustomer({ ...customer, street, number, complement, reference });
       onDone();
+      // A página muda logo em seguida: apaga o carrinho guardado já, senão os
+      // itens voltam ao abrir a loja de novo (e a cliente pagaria duas vezes).
+      try {
+        localStorage.setItem(`loja-cart-${slug}`, "[]");
+      } catch {
+        /* sem armazenamento */
+      }
       window.location.href = payment === "cartao" && order.checkout_url ? order.checkout_url : webOrderHref(slug, order.token);
     } catch (err) {
       const msg = err instanceof ApiError ? err.message : "Sem conexão. Tente de novo.";
@@ -212,6 +221,12 @@ export function StoreCheckout({
               </span>
             </li>
           ))}
+          {tierOff && (
+            <li className="flex justify-between text-emerald-700">
+              <span>🏷️ {tierOff.label}</span>
+              <span>já descontado (−{formatBRL(tierOff.amount)})</span>
+            </li>
+          )}
           {coupon && (
             <>
               <li className="flex justify-between border-t border-[var(--line)] pt-2">

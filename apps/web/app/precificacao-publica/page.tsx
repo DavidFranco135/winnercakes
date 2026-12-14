@@ -394,7 +394,10 @@ export default function PrecificacaoPublicaPage() {
             </tr>
           </tbody>
         </table>
-        <p className="mt-6 text-xs text-neutral-600">Gerado em {new Date().toLocaleString("pt-BR")}</p>
+        <p className="mt-6 text-xs text-neutral-600">
+          {/* Data só depois de abrir no navegador: no HTML pronto ela seria a da publicação. */}
+          {hydrated ? `Gerado em ${new Date().toLocaleString("pt-BR")}` : ""}
+        </p>
       </div>
     </div>
   );

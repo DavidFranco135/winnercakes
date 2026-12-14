@@ -347,6 +347,12 @@ function Compra() {
                     <span>{formatBRL(order.delivery_fee)}</span>
                   </li>
                 )}
+                {!!order.tier_discount && (
+                  <li className="flex justify-between text-emerald-700">
+                    <span>🏷️ {order.tier_label || "Desconto do pedido"}</span>
+                    <span>−{formatBRL(order.tier_discount)}</span>
+                  </li>
+                )}
                 {!!order.discount && (
                   <li className="flex justify-between text-emerald-700">
                     <span>🏷️ Cupom {order.coupon}</span>

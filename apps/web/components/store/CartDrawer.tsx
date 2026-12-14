@@ -110,9 +110,9 @@ export function CartDrawer({
     checkout && checkout.methods.length && (checkout.pickups.length || canDeliver) && lines.length && !anyOnRequest
   );
   // Mesmo cálculo do servidor: preço com o desconto do produto.
-  const payTotal = Math.round(
-    lines.reduce((sum, l) => sum + l.qty * l.product.price * (1 - (l.product.discount_percent ?? 0) / 100), 0) * 100
-  ) / 100;
+  // Mesma conta do servidor: descontos dos produtos e a faixa do pedido.
+  const payTotal = totals.total;
+  const tierOff = totals.tier ? Math.round((totals.items - totals.total) * 100) / 100 : 0;
   const units = lines.reduce((sum, l) => sum + l.qty, 0);
   const href = whatsappLink(whatsapp, buildOrderMessage(storeName, lines, customer, rules));
 
@@ -389,6 +389,7 @@ export function CartDrawer({
                   pickups={checkout.pickups}
                   coupons={!!checkout.coupons}
                   delivery={checkout.delivery ?? null}
+                  tierOff={tierOff > 0 ? { amount: tierOff, label: `${totals.tier!.percent}% OFF no pedido` } : null}
                   minDays={Math.max(checkout.minDays, ...lines.map((l) => l.product.lead_days ?? 0))}
                   onClose={() => setPaying(false)}
                   onDone={onClear}

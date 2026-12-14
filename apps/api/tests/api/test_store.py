@@ -331,7 +331,7 @@ def test_store_badges_lead_time_dark_and_3d_models(client: TestClient):
     url = f"/api/v1/organizations/{org_id}/store"
 
     default = client.get(f"/api/v1/public/stores/{slug}").json()
-    assert len(default["settings"]["trust_badges"]) == 3
+    assert default["settings"]["trust_badges"] == ["Pagamento combinado no WhatsApp"]
     assert default["settings"]["auto_dark"] is False
 
     payload = {
@@ -474,7 +474,7 @@ def test_store_festivals_and_locations(client: TestClient):
 def test_store_flavors_and_gallery_defaults(client: TestClient):
     org_id, slug, headers = _setup(client)
     s = client.get(f"/api/v1/public/stores/{slug}").json()["settings"]
-    assert len(s["flavors"]) == 19 and s["flavors"][0]["name"] == "Chocolatuda"
+    assert len(s["flavors"]) == 26 and s["flavors"][0]["name"] == "Prestígio com brownie"
     assert s["gallery"] and "13h" in s["festival_note"]
     url = f"/api/v1/organizations/{org_id}/store"
     payload = {"flavors": [{"name": "Prestígio"}], "gallery": [], "festival_note": ""}

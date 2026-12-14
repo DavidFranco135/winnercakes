@@ -6,7 +6,7 @@ from tests.api.conftest import auth_headers, register_user
 
 
 def test_loyalty_stamps_and_redeem(client: TestClient, monkeypatch):
-    monkeypatch.setattr(loyalty, "_check_rate", lambda key: None)
+    monkeypatch.setattr(loyalty, "_check_rate", lambda key, limit=None: None)
     festival_use_cases._rate.clear()
     owner = register_user(client, organization_name="Bolos", email="dona@bolos.io")
     h = auth_headers(owner["access_token"])

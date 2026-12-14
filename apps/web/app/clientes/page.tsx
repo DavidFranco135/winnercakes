@@ -325,9 +325,10 @@ export default function ClientesPage() {
                         </span>
                       </p>
                       <p className="text-sm text-neutral-400">{c.email ?? "—"}</p>
-                      {(typeof c.address?.bairro === "string" || c.notes?.includes("pelo site") || c.notes?.includes("link de cadastro")) && (
+                      {(typeof c.address?.bairro === "string" || typeof c.address?.endereco === "string" || c.notes?.includes("pelo site") || c.notes?.includes("link de cadastro")) && (
                         <p className="flex flex-wrap gap-1.5 text-xs">
                           {typeof c.address?.bairro === "string" && <span className="text-neutral-400">📍 {c.address.bairro}</span>}
+                          {typeof c.address?.endereco === "string" && <span className="text-neutral-400">🏠 {c.address.endereco}</span>}
                           {c.notes?.includes("link de cadastro") && <span className="rounded bg-rose-950 px-2 py-0.5 text-rose-300">Cadastro pelo link</span>}
                           {c.notes?.includes("pedido pelo site") && <span className="rounded bg-emerald-950 px-2 py-0.5 text-emerald-300">Cadastro pelo pedido no site</span>}
                         </p>

@@ -224,6 +224,8 @@ def _view(o: StoreWebOrder, whatsapp: str, courier_name: str = "") -> PublicStor
         whatsapp=whatsapp,
         coupon=o.coupon,
         discount=o.discount,
+        tier_discount=o.tier_discount,
+        tier_label=o.tier_label,
         fulfillment=o.fulfillment,
         address=o.address,
         delivery_fee=o.delivery_fee,
@@ -302,6 +304,8 @@ def _order_note(o: StoreWebOrder) -> str:
     for line in o.lines:
         if line.choices_text:
             lines.append(f"• {line.qty}× {line.name} — {line.choices_text}")
+    if o.tier_discount:
+        lines.append(f"🏷️ Desconto do pedido ({o.tier_label}): −{_brl(o.tier_discount)}")
     if o.coupon:
         lines.append(f"🏷️ Cupom {o.coupon}: −{_brl(o.discount)}")
     if o.fulfillment == "delivery":
@@ -352,6 +356,12 @@ def _create_gestor_order(db: Session, org_id: UUID, o: StoreWebOrder) -> str:
             product_id=None, machine_id=None, material_id=None, quantity=1, unit_cost=None,
             unit_price=o.delivery_fee,
         )
+    if o.tier_discount:
+        add_order_item(
+            db, organization_id=org_id, order_id=order_id, project_id=None, project_version_id=None,
+            product_id=None, machine_id=None, material_id=None, quantity=1, unit_cost=None,
+            unit_price=-o.tier_discount,
+        )
     if o.discount:
         add_order_item(
             db, organization_id=org_id, order_id=order_id, project_id=None, project_version_id=None,
@@ -364,6 +374,30 @@ def _create_gestor_order(db: Session, org_id: UUID, o: StoreWebOrder) -> str:
         db.commit()
     _index_put(db, org_id, str(order_id), day=_day_from_token(o.token), status="paid" if o.status == "pago" else "order")
     return str(order_id)
+
+
+def _cart_tiers(settings, items: list[tuple[float, float, int, bool]]) -> tuple[float, str]:
+    """Total com a faixa de desconto do pedido — a mesma regra do carrinho
+    (computeTotals no site): sem acumular vale o MAIOR desconto (dos produtos
+    OU da faixa sobre o preço cheio); acumulando, a faixa vai por cima. Itens
+    "fora das promoções" não entram na faixa nem contam para o mínimo."""
+    r2 = lambda v: round(v + 1e-9, 2)  # noqa: E731
+    items_total = r2(sum(d * q for _, d, q, _ in items))
+    tiers = settings.cart_tiers or []
+    if not tiers:
+        return items_total, ""
+    full_elig = r2(sum(f * q for f, _, q, ex in items if not ex))
+    items_elig = r2(sum(d * q for _, d, q, ex in items if not ex))
+    items_excl = r2(sum(d * q for _, d, q, ex in items if ex))
+    base = items_elig if settings.discounts_stack else full_elig
+    tier = next((t for t in sorted(tiers, key=lambda t: -t.min_total) if base >= t.min_total), None)
+    if tier is None:
+        return items_total, ""
+    label = f"{tier.percent:g}% OFF no pedido"
+    if settings.discounts_stack:
+        return r2(items_excl + r2(items_elig * (1 - tier.percent / 100))), label
+    with_tier = r2(items_excl + r2(full_elig * (1 - tier.percent / 100)))
+    return (with_tier, label) if with_tier < items_total else (items_total, "")
 
 
 def _delivery_option(settings, payload):
@@ -433,7 +467,7 @@ def _coupon_usage_problem(c, usage: dict, phone: str) -> str | None:
 
 def check_coupon(db: Session, *, slug: str, code: str, phone: str, subtotal: float, client_key: str) -> CouponResult:
     org, org_id = _org_for_slug(db, slug)
-    _check_rate(f"cupom:{slug}:{client_key}")
+    _check_rate(f"cupom:{slug}:{client_key}", 30)
     settings = _load_settings(org.settings)
     try:
         c, discount = _coupon_eval(settings, code, subtotal, today_brt())
@@ -530,6 +564,7 @@ def create(db: Session, *, slug: str, payload: StoreCheckoutCreate, client_key: 
     # e das escolhas da montagem.
     catalog = {str(p.id): p for p in get_public_store(db, slug=slug).products}
     lines: list[StoreCheckoutLine] = []
+    tier_items: list[tuple[float, float, int, bool]] = []  # cheio, com desconto, qtd, fora das promoções
     lead = 0
     for line in payload.lines:
         product = catalog.get(line.product_id)
@@ -537,6 +572,7 @@ def create(db: Session, *, slug: str, payload: StoreCheckoutCreate, client_key: 
             raise FestivalOrderError("Um dos produtos não pode ser comprado pelo site. Peça pelo WhatsApp.")
         extra, text = _apply_choices(product, line.choices)
         unit = round((product.price + extra) * (1 - (product.discount_percent or 0) / 100), 2)
+        tier_items.append((product.price + extra, unit, line.qty, bool(product.promo_excluded)))
         lines.append(
             StoreCheckoutLine(product_id=str(product.id), name=product.name, qty=line.qty, price=unit, choices_text=text)
         )
@@ -545,6 +581,10 @@ def create(db: Session, *, slug: str, payload: StoreCheckoutCreate, client_key: 
     if pickup_date < min_day:
         raise FestivalOrderError(f"Para esses produtos, a retirada é a partir de {_br(min_day)}.")
     total = round(sum(x.qty * x.price for x in lines), 2)
+    # Desconto por valor do pedido (faixas de Minha Loja): mesma conta do carrinho.
+    tier_total, tier_label = _cart_tiers(settings, tier_items)
+    tier_discount = round(max(0.0, total - tier_total), 2)
+    total = round(total - tier_discount, 2)
     phone = re.sub(r"\D", "", payload.phone)
     if len(phone) < 10:
         raise FestivalOrderError("Confira o número do WhatsApp.")
@@ -566,6 +606,8 @@ def create(db: Session, *, slug: str, payload: StoreCheckoutCreate, client_key: 
         fee = round(fee, 2)
         total = round(total + fee, 2)
         extra = {"fulfillment": "delivery", "zone": zone.name, "address": address, "delivery_fee": fee}
+    if tier_discount:
+        extra = {**extra, "tier_discount": tier_discount, "tier_label": tier_label}
 
     # Quantidade limitada (estoque do produto): desconta já; volta se não pagar.
     limits = {str(p.id): p.daily_limit for p in catalog.values() if p.daily_limit}
@@ -1183,7 +1225,7 @@ def courier_action(db: Session, *, slug: str, key: str, order_id: str, action: s
     org, org_id = _org_for_slug(db, slug)
     settings = _load_settings(org.settings)
     courier = _courier_by_key(settings, key)
-    _check_rate(f"entregador:{slug}:{courier.id}")
+    _check_rate(f"entregador:{slug}:{courier.id}", 120)
     try:
         g = get_order(db, organization_id=org_id, order_id=UUID(order_id))
     except ValueError as exc:

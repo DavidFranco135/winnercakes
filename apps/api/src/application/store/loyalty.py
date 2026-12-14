@@ -104,7 +104,7 @@ def redeem(db: Session, *, organization_id: UUID, customer_id: UUID) -> LoyaltyC
 def lookup_public(db: Session, *, slug: str, phone: str, client_key: str) -> LoyaltyCard:
     """A cliente consulta os selos pelo WhatsApp (sem mostrar nome nem dados)."""
     org, org_id = _org_for_slug(db, slug)
-    _check_rate(f"fidelidade:{slug}:{client_key}")
+    _check_rate(f"fidelidade:{slug}:{client_key}", 30)
     settings = _load_settings(org.settings)
     if not settings.loyalty_enabled:
         raise FestivalOrderError("O cartão fidelidade não está ativo.")
