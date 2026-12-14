@@ -315,3 +315,75 @@ def test_coupons(client: TestClient, shop, monkeypatch):
     # Limite de usos no total.
     assert _buy(client, slug, shop["cake"]["id"], coupon="VALE20", phone="21900001111").json()["total"] == 220
     assert chk("VALE20", phone="21900002222")["message"] == "Esse cupom já esgotou."
+
+
+def test_delivery_by_neighborhood_and_couriers(client: TestClient, shop, monkeypatch):
+    monkeypatch.setattr(checkout, "_check_rate", lambda key: None)
+    slug, base, headers = shop["slug"], shop["base"], shop["headers"]
+    from src.application.store import use_cases as store_uc
+
+    pid = shop["cake"]["id"]
+    kit = client.post(f"{base}/products", json={"name": "Bolo de andar", "manual_price": 300, "materials": []},
+                      headers=headers).json()
+    settings = client.get(f"{base}/store", headers=headers).json()["settings"]
+    # Desligada: o site não oferece entrega.
+    store_uc._public_cache.clear()
+    assert client.get(f"/api/v1/public/stores/{slug}").json()["settings"]["delivery_enabled"] is False
+    settings.update(
+        delivery_enabled=True,
+        delivery_zones=[{"name": "Mutondo", "fee": 8}, {"name": "Icaraí", "fee": 15}, {"name": "Centro", "fee": 9, "active": False}],
+        delivery_free_above=400,
+        delivery_weekdays=[1, 2, 3, 4, 5],
+        delivery_slots=[{"label": "14h às 18h", "capacity": 1}],
+        product_delivery={kit["id"]: "pickup"},
+        couriers=[{"id": "c1abc", "key": "k" * 24, "name": "João Moto", "phone": "21977776666", "pix": "joao@pix",
+                   "pay_per_delivery": 7}],
+    )
+    assert client.put(f"{base}/store", json=settings, headers=headers).status_code == 200
+    store_uc._public_cache.clear()
+    pub = client.get(f"/api/v1/public/stores/{slug}").json()["settings"]
+    assert pub["delivery_enabled"] is True and [z["name"] for z in pub["delivery_zones"]] == ["Mutondo", "Icaraí"]
+    assert pub["delivery_slots"] == ["14h às 18h"] and "couriers" not in pub
+
+    deliv = dict(fulfillment="delivery", pickup="", zone="mutondo", street="Rua A", number="10",
+                 reference="portão azul", slot="14h às 18h", pickup_date="2026-12-07")
+    r = _buy(client, slug, pid, **{**deliv, "zone": "Centro"})
+    assert r.status_code == 409 and "não entregamos" in r.json()["detail"]
+    r = _buy(client, slug, kit["id"], **deliv)
+    assert r.status_code == 409 and "só para retirar" in r.json()["detail"]
+    r = _buy(client, slug, pid, **{**deliv, "pickup_date": "2026-12-06"})  # domingo
+    assert r.status_code == 409 and "entrega é só" in r.json()["detail"]
+
+    o = _buy(client, slug, pid, **deliv).json()
+    assert o["total"] == 248 and o["delivery_fee"] == 8 and o["fulfillment"] == "delivery"
+    assert "Rua A, 10" in o["address"] and o["pickup_hours"] == "14h às 18h"
+    # Faixa lotada (capacidade 1).
+    r = _buy(client, slug, pid, **deliv, phone="21911112222")
+    assert r.status_code == 409 and "vagas" in r.json()["detail"]
+
+    order = client.get(f"{base}/orders", headers=headers).json()[0]
+    assert order["total_amount"] == 248 and "🛵 ENTREGA" in order["notes"] and "A PAGAR NA ENTREGA" in order["notes"]
+    cust = client.get(f"{base}/customers", headers=headers).json()[0]
+    assert cust["address"]["bairro"] == "Mutondo"
+
+    # Mandar para o entregador.
+    r = client.post(f"{base}/checkout/{order['id']}/courier", json={"courier_id": "c1abc"}, headers=headers)
+    assert r.status_code == 200 and r.json()["courier_status"] == "assigned"
+    key = "k" * 24
+    route = client.get(f"/api/v1/public/stores/{slug}/courier/{key}").json()
+    assert route["name"] == "João" and len(route["stops"]) == 1 and route["stops"][0]["to_collect"] == 248
+    assert client.get(f"/api/v1/public/stores/{slug}/courier/errado1234567890").status_code == 409
+    client.post(f"/api/v1/public/stores/{slug}/courier/{key}/{order['id']}/saiu")
+    pubo = lambda: client.get(f"/api/v1/public/stores/{slug}/checkout/{o['token']}").json()  # noqa: E731
+    assert pubo()["progress"] == "saiu" and pubo()["courier_name"] == "João"
+    r = client.post(f"/api/v1/public/stores/{slug}/courier/{key}/{order['id']}/entregue")
+    assert r.status_code == 200
+    assert pubo()["progress"] == "retirado" and pubo()["status"] == "pago"
+    # Acerto do dia.
+    rep = client.get(f"{base}/checkout/couriers/report?start=2026-12-01&end=2026-12-31", headers=headers).json()
+    assert rep == [{"courier_id": "c1abc", "name": "João Moto", "pix": "joao@pix", "deliveries": 1, "to_pay": 7.0,
+                    "collected": 248.0, "orders": ["L-1"]}]
+    # Frete grátis acima de R$ 400.
+    o2 = _buy(client, slug, pid, **{**deliv, "slot": "14h às 18h", "pickup_date": "2026-12-08"},
+              lines=[{"product_id": pid, "qty": 4}], phone="21933334444").json()
+    assert o2["delivery_fee"] == 0 and o2["total"] == 480

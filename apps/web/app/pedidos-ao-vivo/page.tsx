@@ -21,6 +21,8 @@ import {
   type Progress,
 } from "@/lib/checkout";
 import { playChime, unlockChime } from "@/lib/chime";
+import type { Courier } from "@/lib/store";
+import { CourierSettlement, DeliveryActions, DeliveryInfo } from "@/components/LiveDelivery";
 
 const POLL_MS = 20000;
 const SEEN_KEY = "wc-ao-vivo-vistos";
@@ -39,13 +41,18 @@ const STAGES: { key: Progress; label: string; tone: string }[] = [
     tone: "border-purple-500/60 bg-purple-500/10 text-purple-200",
   },
   {
+    key: "saiu",
+    label: "🛵 Em entrega",
+    tone: "border-sky-500/60 bg-sky-500/10 text-sky-200",
+  },
+  {
     key: "pronto",
-    label: "Prontos p/ retirar",
+    label: "Prontos",
     tone: "border-emerald-500/60 bg-emerald-500/10 text-emerald-200",
   },
   {
     key: "retirado",
-    label: "Retirados hoje",
+    label: "Retirados / entregues hoje",
     tone: "border-neutral-600 bg-neutral-800/60 text-neutral-300",
   },
 ];
@@ -120,6 +127,22 @@ export default function PedidosAoVivoPage() {
   const [printing, setPrinting] = useState<LiveSiteOrder | null>(null);
   const [lastCheck, setLastCheck] = useState<Date | null>(null);
   const [justReady, setJustReady] = useState<LiveSiteOrder | null>(null);
+  const [couriers, setCouriers] = useState<Courier[]>([]);
+  const [deliveryOn, setDeliveryOn] = useState(false);
+  const [showSettlement, setShowSettlement] = useState(false);
+
+  useEffect(() => {
+    if (!accessToken || !currentOrganizationId) return;
+    apiFetch<{ settings: { couriers?: Courier[]; delivery_enabled?: boolean } }>(
+      `/api/v1/organizations/${currentOrganizationId}/store`,
+      { accessToken },
+    )
+      .then((st) => {
+        setCouriers(st.settings.couriers ?? []);
+        setDeliveryOn(!!st.settings.delivery_enabled);
+      })
+      .catch(() => {});
+  }, [accessToken, currentOrganizationId]);
 
   const seenRef = useRef<Set<string> | null>(null);
   const prefsRef = useRef({ sound: true, autoPrint: false });
@@ -389,11 +412,13 @@ export default function PedidosAoVivoPage() {
         {justReady && (
           <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-500/50 bg-emerald-500/10 p-3 text-sm text-emerald-100">
             <span>
-              ✓ {justReady.code} pronto. A página da {firstName(justReady.name)}{" "}
-              já mostra “Pronto para retirar”.
+              ✓ {justReady.code} pronto.{" "}
+              {justReady.fulfillment === "delivery"
+                ? "Agora escolha o entregador no pedido (em Prontos)."
+                : `A página da ${firstName(justReady.name)} já mostra “Pronto para retirar”.`}
             </span>
             <span className="flex gap-2">
-              {waReady(justReady) && (
+              {justReady.fulfillment !== "delivery" && waReady(justReady) && (
                 <a
                   href={waReady(justReady)!}
                   target="_blank"
@@ -418,7 +443,7 @@ export default function PedidosAoVivoPage() {
           {(
             [
               ["todas", "Todas as datas"],
-              ["hoje", `Retirar hoje (${brDate(today).slice(0, 5)})`],
+              ["hoje", `Para hoje (${brDate(today).slice(0, 5)})`],
               ["amanha", "Amanhã"],
             ] as const
           ).map(([k, label]) => (
@@ -437,8 +462,22 @@ export default function PedidosAoVivoPage() {
           </span>
         </div>
 
-        <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-          {STAGES.map((s) => (
+        {(deliveryOn || couriers.length > 0) && (
+          <div className="space-y-2">
+            <button
+              onClick={() => setShowSettlement((v) => !v)}
+              className="text-sm text-sky-300 underline"
+            >
+              {showSettlement ? "Fechar acerto" : "🛵 Acerto dos entregadores"}
+            </button>
+            {showSettlement && accessToken && (
+              <CourierSettlement orgPath={orgPath} accessToken={accessToken} />
+            )}
+          </div>
+        )}
+
+        <div className="grid grid-cols-2 gap-2 sm:grid-cols-5">
+          {STAGES.filter((s) => s.key !== "saiu" || deliveryOn || (counts.saiu ?? 0) > 0).map((s) => (
             <button
               key={s.key}
               onClick={() => setTab(s.key)}
@@ -496,7 +535,7 @@ export default function PedidosAoVivoPage() {
                       >
                         {o.paid
                           ? `Pago (${CHECKOUT_LABELS[o.payment]})`
-                          : `A pagar na retirada · ${brl(o.total)}`}
+                          : `A pagar na ${o.fulfillment === "delivery" ? "entrega" : "retirada"} · ${brl(o.total)}`}
                       </span>
                     </p>
                     <p className="text-sm text-neutral-300">
@@ -507,11 +546,12 @@ export default function PedidosAoVivoPage() {
                     className={`text-right text-sm ${late ? "text-red-400" : o.pickup_date === today ? "text-emerald-300" : "text-neutral-300"}`}
                   >
                     <p className="font-semibold">
-                      {o.pickup_date === today
-                        ? "Retira HOJE"
-                        : o.pickup_date === tomorrow
-                          ? "Retira amanhã"
-                          : `Retira ${brDate(o.pickup_date)}`}
+                      {(o.fulfillment === "delivery" ? "Entrega " : "Retira ") +
+                        (o.pickup_date === today
+                          ? "HOJE"
+                          : o.pickup_date === tomorrow
+                            ? "amanhã"
+                            : brDate(o.pickup_date))}
                       {late ? " (atrasado)" : ""}
                     </p>
                     <p className="text-xs text-neutral-500">
@@ -524,6 +564,7 @@ export default function PedidosAoVivoPage() {
                   </div>
                 </div>
 
+                {o.fulfillment === "delivery" && <DeliveryInfo o={o} />}
                 <ul className="mt-3 space-y-1 rounded-lg bg-neutral-900/70 p-3 text-sm">
                   {o.lines.map((l, i) => (
                     <li key={i}>
@@ -538,6 +579,11 @@ export default function PedidosAoVivoPage() {
                   {o.notes && (
                     <li className="pt-1 text-xs text-amber-200">
                       Obs.: {o.notes}
+                    </li>
+                  )}
+                  {!!o.delivery_fee && (
+                    <li className="pt-1 text-xs text-sky-300">
+                      🛵 Taxa de entrega: {brl(o.delivery_fee)}
                     </li>
                   )}
                   {!!o.discount && (
@@ -566,10 +612,10 @@ export default function PedidosAoVivoPage() {
                       onClick={() => move(o, ["packaging"])}
                       className={`${btn} border-emerald-500/60 bg-emerald-600/20 text-emerald-100`}
                     >
-                      ✓ Pronto para retirar
+                      {o.fulfillment === "delivery" ? "✓ Pronto para sair" : "✓ Pronto para retirar"}
                     </button>
                   )}
-                  {o.stage === "pronto" && (
+                  {(o.stage === "pronto" || o.stage === "saiu") && (
                     <button
                       disabled={busy === o.order_id}
                       onClick={() =>
@@ -577,12 +623,16 @@ export default function PedidosAoVivoPage() {
                       }
                       className={`${btn} border-emerald-500/60 bg-emerald-600/30 text-emerald-50`}
                     >
-                      {o.paid
-                        ? "🛍️ Cliente retirou"
-                        : `💵 Recebi ${brl(o.total)} e retirou`}
+                      {o.fulfillment === "delivery"
+                        ? o.paid
+                          ? "🏠 Foi entregue"
+                          : `🏠 Entregue (recebido ${brl(o.total)})`
+                        : o.paid
+                          ? "🛍️ Cliente retirou"
+                          : `💵 Recebi ${brl(o.total)} e retirou`}
                     </button>
                   )}
-                  {o.stage === "pronto" && waReady(o) && (
+                  {o.stage === "pronto" && o.fulfillment !== "delivery" && waReady(o) && (
                     <a
                       href={waReady(o)!}
                       target="_blank"
@@ -598,7 +648,7 @@ export default function PedidosAoVivoPage() {
                   >
                     🖨️ Imprimir
                   </button>
-                  {waChat(o) && o.stage !== "pronto" && (
+                  {waChat(o) && (o.stage !== "pronto" || o.fulfillment === "delivery") && (
                     <a
                       href={waChat(o)!}
                       target="_blank"
@@ -625,6 +675,16 @@ export default function PedidosAoVivoPage() {
                     </button>
                   )}
                 </div>
+                {o.fulfillment === "delivery" && accessToken && (
+                  <DeliveryActions
+                    o={o}
+                    couriers={couriers}
+                    orgPath={orgPath}
+                    accessToken={accessToken}
+                    slug={slug}
+                    onChanged={load}
+                  />
+                )}
               </li>
             );
           })}
@@ -667,10 +727,18 @@ export default function PedidosAoVivoPage() {
                 <p>Cliente: {printing.name}</p>
                 <p>WhatsApp: {printing.phone}</p>
                 <p>
-                  Retirada: {brDate(printing.pickup_date)}
+                  {printing.fulfillment === "delivery" ? "ENTREGA" : "Retirada"}:{" "}
+                  {brDate(printing.pickup_date)}
                   {printing.pickup_hours ? ` · ${printing.pickup_hours}` : ""}
                 </p>
-                <p>Local: {printing.pickup}</p>
+                {printing.fulfillment === "delivery" ? (
+                  <>
+                    <p style={{ fontWeight: 700 }}>{printing.address}</p>
+                    <p>Bairro: {printing.zone}</p>
+                  </>
+                ) : (
+                  <p>Local: {printing.pickup}</p>
+                )}
                 <p>
                   Feito em:{" "}
                   {new Date(printing.created_at).toLocaleString("pt-BR", {
@@ -688,6 +756,7 @@ export default function PedidosAoVivoPage() {
                   </div>
                 ))}
                 {printing.notes && <p>Obs.: {printing.notes}</p>}
+                {!!printing.delivery_fee && <p>Taxa de entrega: {brl(printing.delivery_fee)}</p>}
                 {!!printing.discount && (
                   <p>
                     Cupom {printing.coupon}: -{brl(printing.discount)}
@@ -700,7 +769,9 @@ export default function PedidosAoVivoPage() {
                 <p style={{ fontWeight: 700 }}>
                   {printing.paid
                     ? `PAGO (${CHECKOUT_LABELS[printing.payment]})`
-                    : "A PAGAR NA RETIRADA"}
+                    : printing.fulfillment === "delivery"
+                      ? "COBRAR NA ENTREGA"
+                      : "A PAGAR NA RETIRADA"}
                 </p>
                 <p>--------------------------------</p>
               </div>

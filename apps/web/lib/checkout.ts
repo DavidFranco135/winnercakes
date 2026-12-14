@@ -30,11 +30,16 @@ export type WebOrder = {
   whatsapp: string;
   coupon?: string;
   discount?: number;
+  fulfillment?: "pickup" | "delivery";
+  address?: string;
+  delivery_fee?: number;
+  tracking_url?: string;
+  courier_name?: string;
   /** Andamento depois de entrar em Pedidos. */
   progress?: Progress | null;
 };
 
-export type Progress = "recebido" | "producao" | "pronto" | "retirado" | "cancelado";
+export type Progress = "recebido" | "producao" | "pronto" | "saiu" | "retirado" | "cancelado";
 
 /** Pedido do site no painel ao vivo do gestor. */
 export type LiveSiteOrder = {
@@ -56,6 +61,41 @@ export type LiveSiteOrder = {
   created_at: string;
   coupon?: string;
   discount?: number;
+  fulfillment?: "pickup" | "delivery";
+  zone?: string;
+  address?: string;
+  delivery_fee?: number;
+  courier_id?: string;
+  courier_status?: "" | "assigned" | "saiu" | "entregue";
+  tracking_url?: string;
+  app_name?: string;
+};
+
+export type CourierStop = {
+  order_id: string;
+  code: string;
+  name: string;
+  phone: string;
+  address: string;
+  zone: string;
+  date: string;
+  slot: string;
+  lines: string[];
+  to_collect: number;
+  status: "assigned" | "saiu" | "entregue";
+  notes: string;
+};
+
+export type CourierRoute = { name: string; shop: string; pickup_address: string; stops: CourierStop[] };
+
+export type CourierReportRow = {
+  courier_id: string;
+  name: string;
+  pix: string;
+  deliveries: number;
+  to_pay: number;
+  collected: number;
+  orders: string[];
 };
 
 export type CouponResult = { ok: boolean; code: string; discount: number; label: string; message: string };
@@ -86,6 +126,13 @@ export function createWebOrder(
     notes: string;
     return_url: string;
     coupon?: string;
+    fulfillment?: "pickup" | "delivery";
+    zone?: string;
+    street?: string;
+    number?: string;
+    complement?: string;
+    reference?: string;
+    slot?: string;
   }
 ): Promise<WebOrder> {
   return apiFetch<WebOrder>(path(slug), { method: "POST", body: JSON.stringify(body) });

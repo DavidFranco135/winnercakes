@@ -114,6 +114,7 @@ export default function ProdutosPage() {
   const [formBuilder, setFormBuilder] = useState<ProductOptionGroup[]>([]);
   const [formLeadDays, setFormLeadDays] = useState("");
   const [formDailyLimit, setFormDailyLimit] = useState("");
+  const [formDelivery, setFormDelivery] = useState<"" | "car" | "pickup">("");
   // Fora das promoções (Black Friday / desconto por valor do pedido).
   const [formPromoExcluded, setFormPromoExcluded] = useState(false);
   const [formVisible, setFormVisible] = useState(true);
@@ -454,6 +455,7 @@ export default function ProdutosPage() {
     setFormBuilder([]);
     setFormLeadDays("");
     setFormDailyLimit("");
+    setFormDelivery("");
     setFormPromoExcluded(false);
     setFormVisible(true);
     setMode("completo");
@@ -527,6 +529,7 @@ export default function ProdutosPage() {
     setFormBuilder(storeSettings?.product_builders?.[product.id] ?? []);
     setFormLeadDays(String(storeSettings?.product_lead_days?.[product.id] ?? ""));
     setFormDailyLimit(String(storeSettings?.product_daily_limit?.[product.id] ?? ""));
+    setFormDelivery(storeSettings?.product_delivery?.[product.id] ?? "");
     setFormPromoExcluded(storeSettings?.promo_excluded_ids?.includes(product.id) ?? false);
     setFormVisible(!(storeSettings?.hidden_product_ids ?? []).includes(product.id));
     setMode(product.manual_price != null ? "simples" : "completo");
@@ -624,6 +627,10 @@ export default function ProdutosPage() {
           if (lead) patch.product_lead_days = lead;
           const limit = setInt(cur.product_daily_limit, formDailyLimit);
           if (limit) patch.product_daily_limit = limit;
+          const modes = { ...(cur.product_delivery ?? {}) };
+          if (formDelivery) modes[pid] = formDelivery;
+          else delete modes[pid];
+          if (JSON.stringify(modes) !== JSON.stringify(cur.product_delivery ?? {})) patch.product_delivery = modes;
           const excludedNow = cur.promo_excluded_ids ?? [];
           if (excludedNow.includes(pid) !== formPromoExcluded) {
             patch.promo_excluded_ids = formPromoExcluded
@@ -1159,6 +1166,23 @@ export default function ProdutosPage() {
                 dailyLimit={formDailyLimit}
                 onDailyLimit={setFormDailyLimit}
               />
+            )}
+
+            {storeSettings && (
+              <label className="block space-y-1">
+                <span className="block text-xs text-neutral-500">
+                  Entrega (quando a entrega por bairro estiver ligada em Minha Loja)
+                </span>
+                <select
+                  value={formDelivery}
+                  onChange={(e) => setFormDelivery(e.target.value as "" | "car" | "pickup")}
+                  className="w-full rounded border border-neutral-700 bg-neutral-900 px-3 py-2 text-sm"
+                >
+                  <option value="">🛵 Entrega normal (moto ou carro)</option>
+                  <option value="car">🚗 Só de carro (bolo grande) — cobra o adicional de carro</option>
+                  <option value="pickup">🏪 Só retirada (não vai na entrega)</option>
+                </select>
+              </label>
             )}
 
             {storeSettings && (

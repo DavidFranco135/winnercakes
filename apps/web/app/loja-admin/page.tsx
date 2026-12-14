@@ -26,6 +26,7 @@ import { focusFor, focusStyle } from "@/lib/focus";
 import { PhotoFramer } from "@/components/PhotoFramer";
 import { VisitStats } from "@/components/store/VisitStats";
 import { CouponsEditor } from "@/components/CouponsEditor";
+import { DeliveryEditor } from "@/components/DeliveryEditor";
 
 const EMPTY: StoreSettings = {
   display_name: "",
@@ -531,6 +532,12 @@ export default function LojaAdminPage() {
         cart_tiers: (settings.cart_tiers ?? []).filter((t) => t.percent > 0 && t.min_total > 0),
         // Cupom sem código ou sem valor (rascunho) não vai.
         coupons: (settings.coupons ?? []).filter((c) => c.code.trim().length >= 3 && c.value > 0),
+        // Linhas em branco (rascunho) não vão.
+        delivery_zones: (settings.delivery_zones ?? []).filter((z) => z.name.trim().length >= 2),
+        delivery_slots: (settings.delivery_slots ?? [])
+          .map((x) => (typeof x === "string" ? { label: x, capacity: 0 } : x))
+          .filter((x) => x.label.trim().length >= 2),
+        couriers: (settings.couriers ?? []).filter((c) => c.name.trim().length >= 2),
         // Só grava a ordem se o lojista reordenou; assim ids apagados saem da lista.
         product_order: settings.product_order.length > 0 ? orderedProducts.map((p) => p.id) : [],
         categories: settings.categories
@@ -1144,6 +1151,13 @@ export default function LojaAdminPage() {
                 uses={couponUses}
                 checkoutOn={Boolean(settings.checkout_enabled)}
               />
+            </Card>
+
+            <Card
+              title="Entrega por bairro"
+              hint="Com isso ligado, no “Pagar e retirar” a cliente também pode escolher “Receber em casa”: escolhe o bairro (a taxa aparece na hora), escreve o endereço, o dia e o horário. Os pedidos de entrega aparecem em Pedidos ao vivo, onde você manda para um entregador ou chama um app de entrega."
+            >
+              <DeliveryEditor settings={settings} update={update} slug={slug} />
             </Card>
 
             <Card

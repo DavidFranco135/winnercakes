@@ -205,7 +205,8 @@ function OrderItemsStrip({ items, products }: { items: OrderItemBrief[]; product
   if (items.length === 0) {
     return <p className="text-xs text-neutral-600">Nenhum produto neste pedido ainda — abra “Detalhes” para adicionar.</p>;
   }
-  const rows = items.filter((item) => (item.unit_price ?? 0) >= 0).map((item) => ({
+  // Desconto de cupom e taxa de entrega (itens sem produto) não entram nas fotos.
+  const rows = items.filter((item) => item.product_id).map((item) => ({
     item,
     product: products.find((p) => p.id === item.product_id) ?? null,
   }));
@@ -1258,7 +1259,11 @@ export default function PedidosPage() {
                               <div className="flex flex-wrap items-center justify-between gap-2">
                                 <span className="min-w-0 flex-1">
                                   <span className="block truncate">
-                                    {!item.product_id && (item.unit_price ?? 0) < 0 ? "🏷️ Desconto (cupom)" : productName(item.product_id)} · Qtd. {item.quantity}
+                                    {!item.product_id && (item.unit_price ?? 0) < 0
+                                      ? "🏷️ Desconto (cupom)"
+                                      : !item.product_id && (order.notes ?? "").includes("🛵 ENTREGA")
+                                        ? "🛵 Taxa de entrega"
+                                        : productName(item.product_id)} · Qtd. {item.quantity}
                                   </span>
                                   <span className="block text-xs text-neutral-500">
                                     Unit.: {formatCurrency(item.unit_price ?? 0)} · Custo unit.:{" "}

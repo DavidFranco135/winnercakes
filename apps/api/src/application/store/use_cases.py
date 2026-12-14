@@ -105,8 +105,10 @@ def _checkout_public(db: Session, org, settings) -> dict:
     org_id = org.id if isinstance(org.id, UUID) else UUID(str(org.id))
     methods = checkout.allowed_methods(settings, checkout.mp_ready(db, org_id))
     options = checkout.pickup_options(settings, _today_brt()) if methods else []
-    if not options:
+    zones = [z for z in settings.delivery_zones if z.active] if settings.delivery_enabled else []
+    if not options and not zones:
         methods = []
+    delivery = bool(methods) and bool(zones)
     return {
         "checkout_methods": methods,
         "checkout_min_days": settings.checkout_min_days,
@@ -116,6 +118,13 @@ def _checkout_public(db: Session, org, settings) -> dict:
         "loyalty_goal": settings.loyalty_goal,
         "loyalty_reward": settings.loyalty_reward,
         "loyalty_min_total": settings.loyalty_min_total,
+        "delivery_enabled": delivery,
+        "delivery_zones": zones if delivery else [],
+        "delivery_free_above": settings.delivery_free_above,
+        "delivery_weekdays": settings.delivery_weekdays,
+        "delivery_slots": [x.label for x in settings.delivery_slots] if delivery else [],
+        "delivery_car_extra": settings.delivery_car_extra,
+        "product_delivery": settings.product_delivery if delivery else {},
     }
 
 

@@ -20,12 +20,23 @@ import { IconClose, IconMinus, IconPlus, IconTrash, IconWhatsapp } from "./ui";
 import { IMG_WIDTH, imgSrc } from "@/lib/img";
 import { maskPhone } from "@/lib/signup";
 import { InstallmentsLine, ProductionEta, TrustBadges } from "./extras";
-import { StoreCheckout } from "./StoreCheckout";
+import { StoreCheckout, type DeliveryInfo } from "./StoreCheckout";
 import type { CheckoutMethod } from "@/lib/checkout";
 
 // when: para quando é a encomenda (data e horário, texto livre).
 // phone/birth: entram no cadastro do cliente (Clientes no gestor) ao enviar.
-export type CustomerInfo = { name: string; extra: string; when?: string; phone?: string; birth?: string };
+export type CustomerInfo = {
+  name: string;
+  extra: string;
+  when?: string;
+  phone?: string;
+  birth?: string;
+  // Endereço de entrega (fica salvo neste aparelho para a próxima vez).
+  street?: string;
+  number?: string;
+  complement?: string;
+  reference?: string;
+};
 
 export function CartDrawer({
   open,
@@ -47,7 +58,14 @@ export function CartDrawer({
   checkout,
 }: {
   // Compra com retirada pelo site (Pix, cartão ou pagar na retirada).
-  checkout?: { slug: string; methods: CheckoutMethod[]; pickups: PickupOption[]; minDays: number; coupons?: boolean };
+  checkout?: {
+    slug: string;
+    methods: CheckoutMethod[];
+    pickups: PickupOption[];
+    minDays: number;
+    coupons?: boolean;
+    delivery?: DeliveryInfo | null;
+  };
   open: boolean;
   lines: OrderLine[];
   storeName: string;
@@ -87,7 +105,10 @@ export function CartDrawer({
   // Sem acumular, quando a faixa do pedido vale ela substitui os descontos dos produtos.
   const tierReplacesItems = !!totals.tier && !rules?.stack;
   const anyOnRequest = lines.some((l) => l.product.price_on_request);
-  const canPay = Boolean(checkout && checkout.methods.length && checkout.pickups.length && lines.length && !anyOnRequest);
+  const canDeliver = Boolean(checkout?.delivery?.zones.length);
+  const canPay = Boolean(
+    checkout && checkout.methods.length && (checkout.pickups.length || canDeliver) && lines.length && !anyOnRequest
+  );
   // Mesmo cálculo do servidor: preço com o desconto do produto.
   const payTotal = Math.round(
     lines.reduce((sum, l) => sum + l.qty * l.product.price * (1 - (l.product.discount_percent ?? 0) / 100), 0) * 100
@@ -328,9 +349,9 @@ export function CartDrawer({
                   onClick={() => setPaying(true)}
                   className="fx-btn flex h-13 w-full items-center justify-center gap-2 rounded-full bg-[var(--accent)] px-6 py-3.5 text-sm font-semibold text-[var(--accent-ink)] shadow-lg transition hover:-translate-y-0.5 hover:brightness-105"
                 >
-                  🛍️ Pagar e retirar
+                  {canDeliver ? (checkout!.pickups.length ? "🛍️ Pagar · retirar ou receber" : "🛵 Pagar e receber em casa") : "🛍️ Pagar e retirar"}
                   <span className="text-xs font-normal opacity-85">
-                    ({checkout!.methods.map((m) => (m === "pix" ? "Pix" : m === "cartao" ? "cartão" : "na retirada")).join(", ")})
+                    ({checkout!.methods.map((m) => (m === "pix" ? "Pix" : m === "cartao" ? "cartão" : canDeliver ? "na entrega" : "na retirada")).join(", ")})
                   </span>
                 </button>
               )}
@@ -352,7 +373,9 @@ export function CartDrawer({
               </button>
               <p className="text-center text-[11px] text-[var(--muted)]">
                 {canPay
-                  ? "Pague pelo site e retire no local escolhido, ou combine tudo pelo WhatsApp."
+                  ? canDeliver
+                    ? "Pague pelo site e retire ou receba em casa, ou combine tudo pelo WhatsApp."
+                    : "Pague pelo site e retire no local escolhido, ou combine tudo pelo WhatsApp."
                   : "O valor final e o prazo são confirmados com você no WhatsApp."}
               </p>
               {paying && checkout && (
@@ -365,6 +388,7 @@ export function CartDrawer({
                   methods={checkout.methods}
                   pickups={checkout.pickups}
                   coupons={!!checkout.coupons}
+                  delivery={checkout.delivery ?? null}
                   minDays={Math.max(checkout.minDays, ...lines.map((l) => l.product.lead_days ?? 0))}
                   onClose={() => setPaying(false)}
                   onDone={onClear}

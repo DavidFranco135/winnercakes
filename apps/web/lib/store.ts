@@ -140,12 +140,35 @@ export type StoreSettings = {
   loyalty_reward?: string;
   loyalty_min_total?: number;
   loyalty_start?: string;
+  /** Entrega por bairro. No site: zonas ativas e faixas (só os nomes). */
+  delivery_enabled?: boolean;
+  delivery_zones?: DeliveryZone[];
+  delivery_free_above?: number;
+  delivery_weekdays?: number[];
+  delivery_slots?: (string | DeliverySlot)[];
+  delivery_car_extra?: number;
+  product_delivery?: Record<string, "car" | "pickup">;
+  /** Só no gestor. */
+  couriers?: Courier[];
   /** Só no gestor (Minha Loja). */
   coupons?: StoreCoupon[];
   // Montagem por produto (kits) e regras de produção.
   product_builders?: Record<string, ProductOptionGroup[]>;
   product_lead_days?: Record<string, number>;
   product_daily_limit?: Record<string, number>;
+};
+
+export type DeliveryZone = { name: string; fee: number; active: boolean };
+export type DeliverySlot = { label: string; capacity: number };
+export type Courier = {
+  id: string;
+  key: string;
+  name: string;
+  phone: string;
+  vehicle: "moto" | "carro" | "bike";
+  pix: string;
+  pay_per_delivery: number;
+  active: boolean;
 };
 
 export type LoyaltyCard = {

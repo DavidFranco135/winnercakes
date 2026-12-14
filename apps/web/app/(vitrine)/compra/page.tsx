@@ -47,23 +47,42 @@ const STEPS: { key: Progress; label: string; icon: string }[] = [
   { key: "retirado", label: "Retirado", icon: "🛍️" },
 ];
 
+const DELIVERY_STEPS: { key: Progress; label: string; icon: string }[] = [
+  { key: "recebido", label: "Recebido", icon: "📝" },
+  { key: "producao", label: "Em produção", icon: "👩‍🍳" },
+  { key: "saiu", label: "Saiu para entrega", icon: "🛵" },
+  { key: "retirado", label: "Entregue", icon: "🏠" },
+];
+
 const STEP_TEXT: Record<Progress, string> = {
   recebido: "Recebemos seu pedido! Logo ele entra em produção.",
   producao: "Seu pedido está sendo preparado com carinho.",
   pronto: "Seu pedido está pronto! Pode vir retirar.",
+  saiu: "Seu pedido saiu para entrega! 🛵",
   retirado: "Pedido retirado. Obrigada e bom apetite! 💛",
   cancelado: "Este pedido foi cancelado. Qualquer dúvida, fale com a loja no WhatsApp.",
 };
 
-function Tracker({ progress }: { progress: Progress }) {
+function Tracker({ progress, delivery = false, courier = "" }: { progress: Progress; delivery?: boolean; courier?: string }) {
   if (progress === "cancelado") {
     return <p className="rounded-2xl bg-neutral-100 p-4 text-center text-sm text-neutral-700">{STEP_TEXT.cancelado}</p>;
   }
-  const at = STEPS.findIndex((s) => s.key === progress);
+  const steps = delivery ? DELIVERY_STEPS : STEPS;
+  // Na entrega, "pronto" ainda é a etapa de produção (esperando o entregador).
+  const at = steps.findIndex((s) => s.key === (delivery && progress === "pronto" ? "producao" : progress));
+  const text = delivery
+    ? progress === "pronto"
+      ? "Seu pedido está pronto e já vai sair para entrega."
+      : progress === "saiu"
+        ? `Seu pedido saiu para entrega${courier ? ` com ${courier}` : ""}! 🛵`
+        : progress === "retirado"
+          ? "Pedido entregue. Obrigada e bom apetite! 💛"
+          : STEP_TEXT[progress]
+    : STEP_TEXT[progress];
   return (
     <div className="space-y-3">
       <ol className="flex items-start justify-between gap-1">
-        {STEPS.map((s, i) => {
+        {steps.map((s, i) => {
           const done = i <= at;
           return (
             <li key={s.key} className="relative flex flex-1 flex-col items-center text-center">
@@ -85,7 +104,7 @@ function Tracker({ progress }: { progress: Progress }) {
           );
         })}
       </ol>
-      <p className={`text-center text-sm ${progress === "pronto" ? "font-bold text-emerald-700" : ""}`}>{STEP_TEXT[progress]}</p>
+      <p className={`text-center text-sm ${progress === "pronto" || progress === "saiu" ? "font-bold text-emerald-700" : ""}`}>{text}</p>
     </div>
   );
 }
@@ -134,7 +153,8 @@ function Compra() {
     if (!order) return;
     const key = `${order.status}/${order.progress ?? ""}`;
     if (last.current?.startsWith("aguardando") && order.status === "pago") playChime();
-    else if (last.current && !last.current.endsWith("/pronto") && order.progress === "pronto") playChime();
+    else if (last.current && !last.current.endsWith("/pronto") && order.progress === "pronto" && order.fulfillment !== "delivery") playChime();
+    else if (last.current && !last.current.endsWith("/saiu") && order.progress === "saiu") playChime();
     last.current = key;
   }, [order]);
   useEffect(() => {
@@ -176,8 +196,14 @@ function Compra() {
     whatsappLink(
       order.whatsapp,
       `Oi! Fiz o pedido ${order.code} pelo site (${order.lines.map((l) => `${l.qty}× ${l.name}`).join(", ")}). ` +
-        `Retirada: ${order.pickup} em ${brDate(order.pickup_date)}. ` +
-        (order.status === "pago" ? "Já está pago." : order.status === "a_pagar" ? "Vou pagar na retirada." : "")
+        (order.fulfillment === "delivery"
+          ? `Entrega: ${order.address} (${order.pickup.replace(/^Entrega – /, "")}) em ${brDate(order.pickup_date)}${order.pickup_hours ? `, ${order.pickup_hours}` : ""}. `
+          : `Retirada: ${order.pickup} em ${brDate(order.pickup_date)}. `) +
+        (order.status === "pago"
+          ? "Já está pago."
+          : order.status === "a_pagar"
+            ? `Vou pagar na ${order.fulfillment === "delivery" ? "entrega" : "retirada"}.`
+            : "")
     );
 
   return (
@@ -207,14 +233,34 @@ function Compra() {
               <p className="mt-1 text-sm opacity-90">{order.name}</p>
             </div>
             <p className="border-b border-[var(--line)] bg-[var(--accent-soft)] px-6 py-3 text-center text-sm text-[var(--accent-text)]">
-              📍 Retirar em <b>{order.pickup}</b>
+              {order.fulfillment === "delivery" ? (
+                <>
+                  🛵 Entrega em <b>{order.address}</b>
+                  <br />
+                  <span className="text-xs">{order.pickup.replace(/^Entrega – /, "")}</span>
+                </>
+              ) : (
+                <>
+                  📍 Retirar em <b>{order.pickup}</b>
+                </>
+              )}
               <br />📅 <b>{brDate(order.pickup_date)}</b>
               {order.pickup_hours ? <> · 🕑 <b>{order.pickup_hours}</b></> : null}
             </p>
 
             <div className="space-y-5 p-6">
               {order.progress && (order.status === "pago" || order.status === "a_pagar" || order.progress === "cancelado") && (
-                <Tracker progress={order.progress} />
+                <Tracker progress={order.progress} delivery={order.fulfillment === "delivery"} courier={order.courier_name} />
+              )}
+              {order.tracking_url && order.progress !== "retirado" && order.progress !== "cancelado" && (
+                <a
+                  href={order.tracking_url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="block w-full rounded-full border border-[var(--accent)] py-3 text-center text-sm font-semibold text-[var(--accent-text)]"
+                >
+                  📍 Acompanhar o entregador
+                </a>
               )}
               {order.status === "aguardando" && order.test_mode && (
                 <p className="rounded-xl bg-amber-100 p-3 text-xs text-amber-900">MODO TESTE: nenhum dinheiro é cobrado.</p>
@@ -258,12 +304,12 @@ function Compra() {
               )}
               {order.status === "pago" && order.progress !== "retirado" && order.progress !== "cancelado" && (
                 <p className="text-center text-lg font-bold text-emerald-700">
-                  ✓ Pago! Na retirada, diga o código <span className="whitespace-nowrap">{order.code}</span>.
+                  ✓ Pago! Na {order.fulfillment === "delivery" ? "entrega" : "retirada"}, diga o código <span className="whitespace-nowrap">{order.code}</span>.
                 </p>
               )}
               {order.status === "a_pagar" && order.progress !== "retirado" && order.progress !== "cancelado" && (
                 <p className="text-center text-lg font-bold text-amber-700">
-                  ✓ Pedido feito! Pague {formatBRL(order.total)} na retirada e diga o código {order.code}.
+                  ✓ Pedido feito! Pague {formatBRL(order.total)} na {order.fulfillment === "delivery" ? "entrega" : "retirada"} e diga o código {order.code}.
                 </p>
               )}
               {(order.status === "pago" || order.status === "a_pagar") && order.progress !== "retirado" && notice && order.whatsapp && (
@@ -295,6 +341,12 @@ function Compra() {
                     <span>{formatBRL(l.qty * l.price)}</span>
                   </li>
                 ))}
+                {!!order.delivery_fee && (
+                  <li className="flex justify-between">
+                    <span>🛵 Taxa de entrega</span>
+                    <span>{formatBRL(order.delivery_fee)}</span>
+                  </li>
+                )}
                 {!!order.discount && (
                   <li className="flex justify-between text-emerald-700">
                     <span>🏷️ Cupom {order.coupon}</span>

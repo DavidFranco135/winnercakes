@@ -1638,6 +1638,16 @@ export function Storefront({ slug }: { slug: string }) {
           pickups: settings.pickup_options ?? [],
           minDays: settings.checkout_min_days ?? 1,
           coupons: !!settings.coupons_enabled,
+          delivery: settings.delivery_enabled
+            ? {
+                zones: settings.delivery_zones ?? [],
+                freeAbove: settings.delivery_free_above ?? 0,
+                weekdays: settings.delivery_weekdays ?? [],
+                slots: (settings.delivery_slots ?? []).map((x) => (typeof x === "string" ? x : x.label)),
+                carExtra: settings.delivery_car_extra ?? 0,
+                modes: settings.product_delivery ?? {},
+              }
+            : null,
         }}
       />
     </div>

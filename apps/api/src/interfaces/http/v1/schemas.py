@@ -1012,6 +1012,34 @@ class CartTier(BaseModel):
     percent: float = Field(gt=0, le=90)
 
 
+class DeliveryZone(BaseModel):
+    """Bairro atendido e a taxa de entrega."""
+
+    name: str = Field(min_length=2, max_length=60)
+    fee: float = Field(default=0, ge=0, le=1000)
+    active: bool = True
+
+
+class DeliverySlot(BaseModel):
+    """Faixa de horário de entrega e quantas entregas cabem nela (0 = sem limite)."""
+
+    label: str = Field(min_length=2, max_length=40)
+    capacity: int = Field(default=0, ge=0, le=500)
+
+
+class Courier(BaseModel):
+    """Entregador próprio. `key` é o segredo do link dele (sem login)."""
+
+    id: str = Field(min_length=4, max_length=40)
+    key: str = Field(min_length=16, max_length=64)
+    name: str = Field(min_length=2, max_length=60)
+    phone: str = Field(default="", max_length=20)
+    vehicle: Literal["moto", "carro", "bike"] = "moto"
+    pix: str = Field(default="", max_length=120)
+    pay_per_delivery: float = Field(default=0, ge=0, le=1000)  # 0 = recebe a taxa do bairro
+    active: bool = True
+
+
 class StoreCoupon(BaseModel):
     """Cupom de desconto digitado pela cliente no "Pagar e retirar"."""
 
@@ -1215,6 +1243,18 @@ class StoreSettings(BaseModel):
     checkout_min_days: int = Field(default=1, ge=0, le=60)  # antecedência mínima
     # Cupons de desconto (valem no "Pagar e retirar").
     coupons: list[StoreCoupon] = Field(default_factory=list, max_length=60)
+    # Entrega por bairro (desligada até a dona ligar).
+    delivery_enabled: bool = False
+    delivery_zones: list[DeliveryZone] = Field(default_factory=list, max_length=200)
+    delivery_free_above: float = Field(default=0, ge=0, le=100_000)  # 0 = nunca grátis
+    delivery_weekdays: list[int] = Field(default_factory=lambda: [2, 3, 4, 5, 6], max_length=7)
+    delivery_slots: list[DeliverySlot] = Field(
+        default_factory=lambda: [DeliverySlot(label="10h às 13h"), DeliverySlot(label="14h às 18h")], max_length=12
+    )
+    delivery_car_extra: float = Field(default=0, ge=0, le=1000)  # a mais quando o pedido só vai de carro
+    # Por produto: "car" = só entrega de carro; "pickup" = só retirada.
+    product_delivery: dict[str, Literal["car", "pickup"]] = Field(default_factory=dict)
+    couriers: list[Courier] = Field(default_factory=list, max_length=40)
     # Cartão fidelidade: 1 selo por pedido pago (acima do mínimo); ao juntar
     # `loyalty_goal` selos, a cliente ganha `loyalty_reward`.
     loyalty_enabled: bool = False
@@ -1240,6 +1280,24 @@ class StoreSettings(BaseModel):
                     g.min = g.max
             if groups:
                 out[str(pid)[:64]] = groups
+        return out
+
+    @field_validator("delivery_weekdays")
+    @classmethod
+    def _valid_weekdays(cls, value: list[int]) -> list[int]:
+        return sorted({int(d) for d in value if 0 <= int(d) <= 6})
+
+    @field_validator("delivery_zones")
+    @classmethod
+    def _unique_zones(cls, value: list[DeliveryZone]) -> list[DeliveryZone]:
+        seen: set[str] = set()
+        out = []
+        for z in value:
+            key = z.name.strip().lower()
+            if key in seen:
+                raise ValueError(f"O bairro {z.name} está repetido.")
+            seen.add(key)
+            out.append(z.model_copy(update={"name": " ".join(z.name.split())}))
         return out
 
     @field_validator("coupons")
@@ -1429,6 +1487,13 @@ class PublicStoreSettings(BaseModel):
     loyalty_goal: int = 10
     loyalty_reward: str = ""
     loyalty_min_total: float = 0
+    delivery_enabled: bool = False
+    delivery_zones: list[DeliveryZone] = Field(default_factory=list)
+    delivery_free_above: float = 0
+    delivery_weekdays: list[int] = Field(default_factory=list)
+    delivery_slots: list[str] = Field(default_factory=list)
+    delivery_car_extra: float = 0
+    product_delivery: dict[str, str] = Field(default_factory=dict)
 
 
 class PickupOption(BaseModel):
@@ -1453,11 +1518,58 @@ class StoreCheckoutCreate(BaseModel):
     birth_date: str | None = Field(default=None, pattern=r"^(\d{4}-\d{2}-\d{2})?$")
     lines: list[StoreCheckoutLineIn] = Field(min_length=1, max_length=40)
     payment: Literal["pix", "cartao", "local"]
-    pickup: str = Field(min_length=1, max_length=200)
+    pickup: str = Field(default="", max_length=200)
     pickup_date: str = Field(default="", pattern=r"^(\d{4}-\d{2}-\d{2})?$")
     notes: str = Field(default="", max_length=500)
     return_url: str = Field(default="", max_length=300)
     coupon: str = Field(default="", max_length=20)
+    fulfillment: Literal["pickup", "delivery"] = "pickup"
+    zone: str = Field(default="", max_length=60)
+    street: str = Field(default="", max_length=120)
+    number: str = Field(default="", max_length=20)
+    complement: str = Field(default="", max_length=80)
+    reference: str = Field(default="", max_length=120)
+    slot: str = Field(default="", max_length=40)
+
+
+class CourierAssign(BaseModel):
+    courier_id: str = Field(default="", max_length=40)  # "" = tirar; "app" = app de entrega
+    tracking_url: str = Field(default="", max_length=400)
+    app_name: str = Field(default="", max_length=40)
+
+
+class CourierStop(BaseModel):
+    """Entrega na página do entregador."""
+
+    order_id: str
+    code: str
+    name: str
+    phone: str
+    address: str
+    zone: str
+    date: str
+    slot: str
+    lines: list[str]
+    to_collect: float  # cobrar na entrega (0 = já pago)
+    status: str  # assigned | saiu | entregue
+    notes: str = ""
+
+
+class CourierRoute(BaseModel):
+    name: str
+    shop: str
+    pickup_address: str = ""
+    stops: list[CourierStop]
+
+
+class CourierReportRow(BaseModel):
+    courier_id: str
+    name: str
+    pix: str = ""
+    deliveries: int
+    to_pay: float  # o que a loja paga ao entregador
+    collected: float  # dinheiro cobrado das clientes na entrega (está com ele)
+    orders: list[str]
 
 
 class LoyaltyLookup(BaseModel):
@@ -1529,6 +1641,16 @@ class StoreWebOrder(BaseModel):
     limit_taken: dict[str, int] = Field(default_factory=dict)  # vagas do dia de retirada
     # Devolvido ao estoque porque o pedido foi cancelado em Pedidos (reabrir desconta de novo).
     stock_returned: dict[str, int] = Field(default_factory=dict)
+    fulfillment: Literal["pickup", "delivery"] = "pickup"
+    zone: str = ""
+    address: str = ""  # rua, número, complemento, referência
+    delivery_fee: float = 0
+    courier_id: str = ""  # entregador próprio ou "app"
+    courier_status: str = ""  # assigned | saiu | entregue
+    tracking_url: str = ""
+    app_name: str = ""
+    collected: float = 0  # cobrado na entrega pelo entregador
+    delivered_at: str | None = None
     coupon: str = ""
     discount: float = 0  # desconto do cupom (o total já vem com ele)
     coupon_held: bool = False  # uso do cupom contado (volta se não pagar/cancelar)
@@ -1554,6 +1676,11 @@ class PublicStoreWebOrder(BaseModel):
     whatsapp: str = ""  # da loja, para o cliente avisar
     coupon: str = ""
     discount: float = 0
+    fulfillment: str = "pickup"
+    address: str = ""
+    delivery_fee: float = 0
+    tracking_url: str = ""
+    courier_name: str = ""
     # Andamento depois de entrar em Pedidos: recebido → producao → pronto → retirado (ou cancelado).
     progress: str | None = None
 
@@ -1579,6 +1706,14 @@ class LiveSiteOrder(BaseModel):
     created_at: str
     coupon: str = ""
     discount: float = 0
+    fulfillment: str = "pickup"
+    zone: str = ""
+    address: str = ""
+    delivery_fee: float = 0
+    courier_id: str = ""
+    courier_status: str = ""
+    tracking_url: str = ""
+    app_name: str = ""
 
 
 PublicStoreSettings.model_rebuild()

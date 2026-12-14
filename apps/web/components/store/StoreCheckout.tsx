@@ -15,7 +15,16 @@ import {
   webOrderHref,
   type CheckoutMethod,
 } from "@/lib/checkout";
-import { WEEKDAY_SHORT, formatBRL, type OrderLine, type PickupOption } from "@/lib/store";
+import { WEEKDAY_SHORT, formatBRL, type DeliveryZone, type OrderLine, type PickupOption } from "@/lib/store";
+
+export type DeliveryInfo = {
+  zones: DeliveryZone[];
+  freeAbove: number;
+  weekdays: number[];
+  slots: string[];
+  carExtra: number;
+  modes: Record<string, "car" | "pickup">;
+};
 import { maskPhone } from "@/lib/signup";
 import type { CustomerInfo } from "./CartDrawer";
 
@@ -29,6 +38,7 @@ export function StoreCheckout({
   pickups,
   minDays,
   coupons = false,
+  delivery = null,
   onClose,
   onDone,
 }: {
@@ -41,6 +51,7 @@ export function StoreCheckout({
   pickups: PickupOption[];
   minDays: number;
   coupons?: boolean;
+  delivery?: DeliveryInfo | null;
   onClose: () => void;
   onDone: () => void;
 }) {
@@ -56,8 +67,29 @@ export function StoreCheckout({
   const [couponMsg, setCouponMsg] = useState<string | null>(null);
   const [couponBusy, setCouponBusy] = useState(false);
   const discount = coupon ? Math.min(coupon.discount, total - 0.01) : 0;
-  const pay = Math.round((total - discount) * 100) / 100;
-  const option = pickups.find((p) => p.label === pickup);
+  const pickupOnly = lines.filter((l) => delivery?.modes[l.product.id] === "pickup").map((l) => l.product.name);
+  const canDeliver = !!delivery && delivery.zones.length > 0;
+  const [mode, setMode] = useState<"pickup" | "delivery">(pickups.length ? "pickup" : "delivery");
+  const [zoneName, setZoneName] = useState("");
+  const [street, setStreet] = useState(customer.street ?? "");
+  const [number, setNumber] = useState(customer.number ?? "");
+  const [complement, setComplement] = useState(customer.complement ?? "");
+  const [reference, setReference] = useState(customer.reference ?? "");
+  const [slot, setSlot] = useState(delivery?.slots.length === 1 ? delivery.slots[0] : "");
+  const delivering = mode === "delivery" && canDeliver;
+  const zone = delivery?.zones.find((z) => z.name === zoneName);
+  const needsCar = lines.some((l) => delivery?.modes[l.product.id] === "car");
+  const afterDiscount = Math.round((total - discount) * 100) / 100;
+  const fee =
+    delivering && zone
+      ? delivery!.freeAbove && afterDiscount >= delivery!.freeAbove
+        ? 0
+        : Math.round((zone.fee + (needsCar ? delivery!.carExtra : 0)) * 100) / 100
+      : 0;
+  const pay = Math.round((afterDiscount + fee) * 100) / 100;
+  const deliveryOption: PickupOption | undefined =
+    delivering && zone ? { label: `Entrega – ${zone.name}`, date: "", hours: slot, weekdays: delivery!.weekdays } : undefined;
+  const option = delivering ? deliveryOption : pickups.find((p) => p.label === pickup);
   const minDate = addDaysISO(minDays);
   const weekdayOf = (iso: string) => new Date(`${iso}T12:00:00`).getDay();
   const dayProblem =
@@ -67,7 +99,7 @@ export function StoreCheckout({
         : option.blocked_dates?.includes(day)
           ? "Nesse dia tem festival: a retirada é só lá. Escolha outro dia ou o festival."
           : option.weekdays?.length && !option.weekdays.includes(weekdayOf(day))
-            ? `Nesse local a retirada é só: ${option.weekdays.map((d) => WEEKDAY_SHORT[d]).join(", ")}.`
+            ? `${delivering ? "A entrega" : "Nesse local a retirada"} é só: ${option.weekdays.map((d) => WEEKDAY_SHORT[d]).join(", ")}.`
             : ""
       : "";
 
@@ -102,8 +134,14 @@ export function StoreCheckout({
     setError(null);
     if ((customer.name ?? "").trim().length < 2) return setError("Escreva o seu nome.");
     if ((customer.phone ?? "").replace(/\D/g, "").length < 10) return setError("Confira o WhatsApp com DDD.");
-    if (!option) return setError("Escolha onde você vai retirar.");
-    if (!option.date && !day) return setError("Escolha o dia da retirada.");
+    if (delivering) {
+      if (pickupOnly.length) return setError(`${pickupOnly[0]} é só para retirar.`);
+      if (!zone) return setError("Escolha o seu bairro.");
+      if (street.trim().length < 3 || !number.trim()) return setError("Escreva a rua e o número.");
+      if (delivery!.slots.length && !slot) return setError("Escolha o horário da entrega.");
+    }
+    if (!option) return setError(delivering ? "Escolha o seu bairro." : "Escolha onde você vai retirar.");
+    if (!option.date && !day) return setError(delivering ? "Escolha o dia da entrega." : "Escolha o dia da retirada.");
     if (!option.date && dayProblem) return setError(dayProblem);
     setBusy(true);
     const notes = [
@@ -125,9 +163,13 @@ export function StoreCheckout({
         pickup_date: option.date || day,
         notes,
         coupon: coupon?.code ?? "",
+        ...(delivering
+          ? { fulfillment: "delivery" as const, zone: zone!.name, street, number, complement, reference, slot }
+          : {}),
         return_url: `${window.location.origin}${webOrderHref(slug, "{token}").replace(encodeURIComponent("{token}"), "{token}")}`,
       });
       saveWebOrder(slug, order.token, order.code);
+      if (delivering) onCustomer({ ...customer, street, number, complement, reference });
       onDone();
       window.location.href = payment === "cartao" && order.checkout_url ? order.checkout_url : webOrderHref(slug, order.token);
     } catch (err) {
@@ -154,7 +196,9 @@ export function StoreCheckout({
         className="max-h-[92dvh] w-full max-w-md space-y-4 overflow-y-auto rounded-t-[28px] bg-[var(--surface)] p-6 text-[var(--ink)] shadow-2xl sm:rounded-[28px]"
       >
         <div className="flex items-center justify-between">
-          <h3 className="font-[family-name:var(--font-display)] text-2xl font-semibold">Pagar e retirar</h3>
+          <h3 className="font-[family-name:var(--font-display)] text-2xl font-semibold">
+            {canDeliver ? (pickups.length ? "Finalizar pedido" : "Pagar e receber") : "Pagar e retirar"}
+          </h3>
           <button type="button" onClick={onClose} className="text-sm text-[var(--muted)]">
             Voltar
           </button>
@@ -180,6 +224,12 @@ export function StoreCheckout({
               </li>
             </>
           )}
+          {delivering && zone && (
+            <li className="flex justify-between">
+              <span>🛵 Entrega ({zone.name}){needsCar ? " · de carro" : ""}</span>
+              <span>{fee ? formatBRL(fee) : "grátis"}</span>
+            </li>
+          )}
           <li className="flex justify-between border-t border-[var(--line)] pt-2 font-semibold">
             <span>Total</span>
             <span>{formatBRL(pay)}</span>
@@ -203,6 +253,57 @@ export function StoreCheckout({
           className={field}
         />
 
+        {canDeliver && pickups.length > 0 && (
+          <div className="grid grid-cols-2 gap-2">
+            {(
+              [
+                ["pickup", "🏪 Retirar"],
+                ["delivery", "🛵 Receber em casa"],
+              ] as const
+            ).map(([m, label]) => (
+              <button
+                key={m}
+                type="button"
+                onClick={() => setMode(m)}
+                className={`rounded-2xl border px-3 py-3 text-sm font-semibold transition ${mode === m ? "border-[var(--accent)] bg-[var(--accent-soft)]" : "border-[var(--line)]"}`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        )}
+
+        {delivering ? (
+          <div className="space-y-3">
+            {pickupOnly.length > 0 && (
+              <p className="rounded-xl bg-amber-50 p-3 text-sm text-amber-800">
+                {pickupOnly.join(", ")} {pickupOnly.length > 1 ? "são" : "é"} só para retirar (não vai bem na entrega). Escolha
+                “Retirar” ou tire do pedido.
+              </p>
+            )}
+            <label className="block space-y-1.5">
+              <span className="text-sm font-semibold">Seu bairro</span>
+              <select value={zoneName} onChange={(e) => setZoneName(e.target.value)} className={field}>
+                <option value="">Escolha o bairro…</option>
+                {delivery!.zones.map((z) => (
+                  <option key={z.name} value={z.name}>
+                    {z.name} — {z.fee ? formatBRL(z.fee) : "entrega grátis"}
+                  </option>
+                ))}
+              </select>
+              <span className="block text-xs text-[var(--muted)]">
+                Seu bairro não está na lista? Ainda não entregamos aí — escolha retirar ou fale com a gente no WhatsApp.
+                {delivery!.freeAbove ? ` Entrega grátis acima de ${formatBRL(delivery!.freeAbove)}.` : ""}
+              </span>
+            </label>
+            <div className="grid grid-cols-[1fr_6rem] gap-2">
+              <input value={street} onChange={(e) => setStreet(e.target.value)} placeholder="Rua *" autoComplete="address-line1" maxLength={120} className={field} />
+              <input value={number} onChange={(e) => setNumber(e.target.value)} placeholder="Nº *" inputMode="numeric" maxLength={20} className={field} />
+            </div>
+            <input value={complement} onChange={(e) => setComplement(e.target.value)} placeholder="Complemento (casa, apto, bloco)" maxLength={80} className={field} />
+            <input value={reference} onChange={(e) => setReference(e.target.value)} placeholder="Ponto de referência" maxLength={120} className={field} />
+          </div>
+        ) : (
         <fieldset className="space-y-2">
           <legend className="mb-1.5 text-sm font-semibold">Onde você vai retirar?</legend>
           {pickups.map((p) => (
@@ -223,16 +324,38 @@ export function StoreCheckout({
             </label>
           ))}
         </fieldset>
+        )}
         {option && !option.date && (
           <label className="block space-y-1.5">
-            <span className="text-sm font-semibold">Dia da retirada</span>
+            <span className="text-sm font-semibold">{delivering ? "Dia da entrega" : "Dia da retirada"}</span>
             <input type="date" min={minDate} value={day} onChange={(e) => setDay(e.target.value)} className={field} />
             {dayProblem ? (
               <span className="block text-xs text-red-600">{dayProblem}</span>
+            ) : delivering ? (
+              <span className="block text-xs text-[var(--muted)]">
+                Entregamos: {delivery!.weekdays.length ? delivery!.weekdays.map((d) => WEEKDAY_SHORT[d]).join(", ") : "todos os dias"}
+              </span>
             ) : option.hours ? (
               <span className="block text-xs text-[var(--muted)]">Horário de retirada: {option.hours}</span>
             ) : null}
           </label>
+        )}
+        {delivering && delivery!.slots.length > 0 && (
+          <fieldset className="space-y-2">
+            <legend className="mb-1.5 text-sm font-semibold">Horário da entrega</legend>
+            <div className="flex flex-wrap gap-2">
+              {delivery!.slots.map((x) => (
+                <button
+                  key={x}
+                  type="button"
+                  onClick={() => setSlot(x)}
+                  className={`rounded-full border px-4 py-2 text-sm transition ${slot === x ? "border-[var(--accent)] bg-[var(--accent-soft)] font-semibold" : "border-[var(--line)]"}`}
+                >
+                  🕑 {x}
+                </button>
+              ))}
+            </div>
+          </fieldset>
         )}
 
         {coupons &&
@@ -284,7 +407,8 @@ export function StoreCheckout({
                 className={`flex cursor-pointer items-center justify-center gap-2 rounded-2xl border px-3 py-3 text-center text-sm font-medium transition ${payment === m ? "border-[var(--accent)] bg-[var(--accent-soft)]" : "border-[var(--line)]"}`}
               >
                 <input type="radio" name="payment" checked={payment === m} onChange={() => setPayment(m)} className="sr-only" />
-                {m === "pix" ? "💠" : m === "cartao" ? "💳" : "🏪"} {CHECKOUT_LABELS[m]}
+                {m === "pix" ? "💠" : m === "cartao" ? "💳" : delivering ? "🛵" : "🏪"}{" "}
+                {m === "local" && delivering ? "Pagar na entrega" : CHECKOUT_LABELS[m]}
               </label>
             ))}
           </div>
@@ -293,7 +417,9 @@ export function StoreCheckout({
         <label className="flex items-start gap-2 text-xs leading-relaxed text-[var(--muted)]">
           <input type="checkbox" checked={agree} onChange={(e) => setAgree(e.target.checked)} className="mt-0.5" />
           {payment === "local"
-            ? "Você paga na hora de retirar. A loja confirma o pedido pelo WhatsApp."
+            ? delivering
+              ? "Você paga ao receber (Pix ou dinheiro com o entregador). A loja confirma o pedido pelo WhatsApp."
+              : "Você paga na hora de retirar. A loja confirma o pedido pelo WhatsApp."
             : "Você paga agora pelo Mercado Pago e retira no local e dia escolhidos, mostrando o código do pedido."}
         </label>
         {error && <p className="rounded-xl bg-red-50 p-3 text-sm text-red-700">{error}</p>}
@@ -304,7 +430,7 @@ export function StoreCheckout({
           {busy
             ? "Enviando…"
             : payment === "local"
-              ? `Fazer pedido · pagar ${formatBRL(pay)} na retirada`
+              ? `Fazer pedido · pagar ${formatBRL(pay)} na ${delivering ? "entrega" : "retirada"}`
               : payment === "cartao"
                 ? `Pagar ${formatBRL(pay)} com cartão`
                 : `Gerar Pix de ${formatBRL(pay)}`}
