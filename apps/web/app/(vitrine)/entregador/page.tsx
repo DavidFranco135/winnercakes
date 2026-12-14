@@ -12,9 +12,40 @@ import { brDate, type CourierRoute, type CourierStop } from "@/lib/checkout";
 const RED = "#d73333";
 const brl = (v: number) => v.toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
 
+function place(stop: CourierStop) {
+  // Só rua, número e bairro: complemento e referência confundem a busca do mapa.
+  return `${stop.address.split(" · ")[0]}, ${stop.zone}, RJ`;
+}
+
 function mapsUrl(stop: CourierStop) {
-  const q = `${stop.address.split(" · Ref.:")[0]}, ${stop.zone}, RJ`;
-  return `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(q)}`;
+  return `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(place(stop))}&travelmode=driving`;
+}
+
+function wazeUrl(stop: CourierStop) {
+  return `https://waze.com/ul?q=${encodeURIComponent(place(stop))}&navigate=yes`;
+}
+
+// Rota com várias paradas. No celular o Google Maps aceita só 3 paradas no meio
+// do caminho, então a rota vai em trechos de até 4 entregas; cada trecho
+// começa na última entrega do anterior.
+const PER_LEG = 4;
+
+function routeLegs(origin: string, stops: CourierStop[]) {
+  const legs: { from: number; to: number; url: string }[] = [];
+  let start = origin;
+  for (let i = 0; i < stops.length; i += PER_LEG) {
+    const chunk = stops.slice(i, i + PER_LEG).map(place);
+    const destination = chunk[chunk.length - 1];
+    const waypoints = chunk.slice(0, -1);
+    const url =
+      `https://www.google.com/maps/dir/?api=1&travelmode=driving` +
+      (start ? `&origin=${encodeURIComponent(start)}` : "") +
+      `&destination=${encodeURIComponent(destination)}` +
+      (waypoints.length ? `&waypoints=${encodeURIComponent(waypoints.join("|"))}` : "");
+    legs.push({ from: i + 1, to: i + chunk.length, url });
+    start = destination;
+  }
+  return legs;
 }
 
 function wa(phone: string) {
@@ -75,6 +106,12 @@ function Entregador() {
   if (!key) return <p className="p-10 text-center">Link incompleto. Peça o link de novo para a loja.</p>;
 
   const open = route?.stops.filter((s) => s.status !== "entregue") ?? [];
+  // A rota do dia: entregas de hoje (e atrasadas), na ordem dos horários.
+  const todayIso = new Date().toLocaleDateString("en-CA", { timeZone: "America/Sao_Paulo" });
+  const todays = open.filter((s) => s.date <= todayIso);
+  const routeStops = todays.length ? todays : open;
+  const origin = route?.pickup_address ? `${route.pickup_address}, RJ` : "";
+  const legs = routeStops.length > 1 ? routeLegs(origin, routeStops) : [];
   const done = route?.stops.filter((s) => s.status === "entregue") ?? [];
   const collected = done.reduce((t, s) => t + s.to_collect, 0);
 
@@ -91,6 +128,29 @@ function Entregador() {
 
       <div className="mx-auto max-w-md space-y-3 px-4 pt-4">
         {error && <p className="rounded-xl bg-red-50 p-3 text-sm text-red-700">{error}</p>}
+        {legs.length > 0 && (
+          <section className="space-y-2 rounded-2xl bg-white p-4 shadow">
+            <p className="font-semibold">🧭 Rota com todas as entregas{todays.length ? " de hoje" : ""}</p>
+            <p className="text-xs text-[#7a5146]">
+              Saindo da loja, na ordem dos horários.
+              {legs.length > 1 ? " São muitas paradas: a rota vem em trechos — termine um e abra o próximo." : ""}
+            </p>
+            <div className="grid gap-2">
+              {legs.map((l, i) => (
+                <a
+                  key={i}
+                  href={l.url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="block rounded-full py-3 text-center text-sm font-semibold text-white"
+                  style={{ background: RED }}
+                >
+                  {legs.length > 1 ? `Trecho ${i + 1}: entregas ${l.from} a ${l.to}` : `Abrir rota (${routeStops.length} entregas)`}
+                </a>
+              ))}
+            </div>
+          </section>
+        )}
         {route && open.length === 0 && (
           <p className="rounded-2xl bg-white p-6 text-center text-sm shadow">Nenhuma entrega com você agora. 🙌</p>
         )}
@@ -125,9 +185,12 @@ function Entregador() {
             <p className={`rounded-xl p-3 text-center text-sm font-bold ${s.to_collect ? "bg-amber-100 text-amber-900" : "bg-emerald-50 text-emerald-800"}`}>
               {s.to_collect ? `💵 Cobrar ${brl(s.to_collect)} na entrega` : "✓ Já está pago — não cobrar"}
             </p>
-            <div className="grid grid-cols-3 gap-2 text-center text-sm font-semibold">
+            <div className="grid grid-cols-4 gap-2 text-center text-sm font-semibold">
               <a href={mapsUrl(s)} target="_blank" rel="noopener noreferrer" className="rounded-xl border border-[#f1d9c4] py-2.5">
-                🗺️ Mapa
+                🗺️ Maps
+              </a>
+              <a href={wazeUrl(s)} target="_blank" rel="noopener noreferrer" className="rounded-xl border border-[#f1d9c4] py-2.5">
+                🚙 Waze
               </a>
               <a href={wa(s.phone)} target="_blank" rel="noopener noreferrer" className="rounded-xl border border-[#f1d9c4] py-2.5">
                 💬 Cliente
