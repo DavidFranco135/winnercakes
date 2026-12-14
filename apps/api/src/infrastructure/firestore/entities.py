@@ -257,6 +257,7 @@ class OrderItem:
     status: str = "pending"
     created_at: datetime = field(default_factory=_now)
     updated_at: datetime = field(default_factory=_now)
+    description: str | None = None  # item sem produto (tabela de bolos, taxa, desconto)
 
 
 @dataclass

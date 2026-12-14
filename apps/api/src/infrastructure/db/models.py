@@ -466,6 +466,9 @@ class OrderItem(Base):
     material_id: Mapped[uuid.UUID | None] = mapped_column(
         Uuid, ForeignKey("materials.id"), nullable=True
     )
+    # Nome do item quando não é um produto cadastrado (tamanho da tabela de
+    # bolos, taxa de entrega, desconto).
+    description: Mapped[str | None] = mapped_column(String(200), nullable=True)
     quantity: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
     unit_cost: Mapped[float | None] = mapped_column(Numeric(12, 4, asdecimal=False), nullable=True)
     unit_price: Mapped[float | None] = mapped_column(Numeric(12, 4, asdecimal=False), nullable=True)

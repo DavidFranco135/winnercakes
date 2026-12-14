@@ -10,6 +10,7 @@ import type { ProductOptionGroup, StoreAdminResponse, StoreCategory, StoreSettin
 import { refreshPublicStoreCache } from "@/lib/store";
 import { AppShell } from "@/components/AppShell";
 import { BuilderEditor } from "@/components/BuilderEditor";
+import { SlicesCreator } from "@/components/SlicesCreator";
 import { clearDraft, readDraft, writeDraft } from "@/lib/drafts";
 import { SearchInput } from "@/components/SearchInput";
 import { matchesSearch, normalizeSearch } from "@/lib/search";
@@ -809,6 +810,17 @@ export default function ProdutosPage() {
           </section>
         )}
 
+        {storeSettings && accessToken && (
+          <SlicesCreator
+            orgPath={orgPath}
+            accessToken={accessToken}
+            flavors={storeSettings.flavors ?? []}
+            products={products}
+            saveStore={(patch) => saveStore(patch)}
+            onCreated={load}
+          />
+        )}
+
         {storeSettings && (
           <section className="space-y-3 rounded-xl border border-neutral-800 bg-neutral-950/50 p-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1073,13 +1085,14 @@ export default function ProdutosPage() {
                 type="number"
                 step="1"
                 min="0"
-                placeholder="Quantidade em estoque (opcional, 0 = esgotado)"
+                placeholder="Estoque na fábrica / retirada (opcional, 0 = esgotado)"
                 value={stockQuantity}
                 onChange={(e) => setStockQuantity(e.target.value)}
                 className="rounded border border-neutral-700 bg-neutral-900 px-3 py-2 sm:col-span-2"
               />
               <p className="text-xs text-neutral-500 sm:col-span-2">
-                Deixe em branco para não controlar estoque (sempre disponível).
+                Deixe em branco para não controlar estoque (sempre disponível). É o estoque das vendas pelo site; o
+                festival usa as quantidades do Cardápio do dia, separadas.
               </p>
             </div>
 

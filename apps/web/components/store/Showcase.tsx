@@ -244,13 +244,21 @@ export function CakeTablesSection({
   note,
   heading,
   orderLink,
+  onPick,
+  canAdd,
 }: {
   tables?: StoreCakeTable[];
   note?: string;
   heading: React.ReactNode;
   orderLink: (text: string) => string;
+  /** Abre o tamanho para escolher o sabor e pôr no pedido ("tabela:i:j"). */
+  onPick?: (ref: string) => void;
+  canAdd?: (ref: string) => boolean;
 }) {
-  const list = (tables ?? []).filter((t) => t.title.trim() && t.sizes.length > 0);
+  // Guarda a posição original: o site e o servidor se entendem por ela.
+  const list = (tables ?? [])
+    .map((t, idx) => ({ ...t, idx }))
+    .filter((t) => t.title.trim() && t.sizes.length > 0);
   if (list.length === 0) return null;
   return (
     <section className="space-y-7">
@@ -275,7 +283,33 @@ export function CakeTablesSection({
                 {!t.photo_url && (
                   <li className="font-[family-name:var(--font-display)] text-2xl font-semibold italic text-[var(--accent-text)]">{t.title}</li>
                 )}
-                {t.sizes.map((size, j) => (
+                {t.sizes.map((size, j) => {
+                  const ref = `tabela:${t.idx}:${j}`;
+                  if (onPick && canAdd?.(ref))
+                    return (
+                      <li key={j}>
+                        <button
+                          type="button"
+                          onClick={() => onPick(ref)}
+                          className="group flex w-full items-center gap-3 rounded-2xl border border-[var(--line)] bg-[var(--bg)] px-4 py-3 text-left transition duration-300 hover:-translate-y-0.5 hover:border-[var(--accent)] hover:shadow-md"
+                        >
+                          <span className="min-w-0 flex-1">
+                            <span className="block text-sm font-bold uppercase tracking-wide">{size.label}</span>
+                            {size.detail && <span className="block text-xs uppercase tracking-wider text-[var(--muted)]">{size.detail}</span>}
+                          </span>
+                          <span
+                            style={{ "--fx-delay": `${(i * 3 + j) * 0.55}s` } as React.CSSProperties}
+                            className="fx-shine fx-price-glow shrink-0 rounded-xl bg-[#ffc72c] px-3 py-1.5 font-[family-name:var(--font-display)] text-lg font-bold text-[#3b1a10]"
+                          >
+                            {formatBRL(size.price)}
+                          </span>
+                          <span className="shrink-0 rounded-full bg-[var(--accent)] px-3 py-1.5 text-xs font-semibold text-[var(--accent-ink)] transition group-hover:brightness-110">
+                            + Pedir
+                          </span>
+                        </button>
+                      </li>
+                    );
+                  return (
                   <li key={j}>
                     <a
                       href={orderLink(
@@ -300,12 +334,16 @@ export function CakeTablesSection({
                       <IconWhatsapp className="hidden h-5 w-5 shrink-0 text-[#25d366] opacity-60 transition group-hover:opacity-100 sm:block" />
                     </a>
                   </li>
-                ))}
+                  );
+                })}
               </ul>
             </div>
           </Reveal>
         ))}
       </div>
+      {onPick && list.some((t) => t.sizes.some((_, j) => canAdd?.(`tabela:${t.idx}:${j}`))) && (
+        <p className="text-center text-xs text-[var(--muted)]">Toque no tamanho, escolha o sabor e ele vai para o seu pedido.</p>
+      )}
       {note?.trim() && <p className="text-center text-xs text-[var(--muted)]">{note}</p>}
     </section>
   );

@@ -228,6 +228,8 @@ export type PublicProduct = {
   option_groups?: ProductOptionGroup[]; // montagem pelo cliente
   lead_days?: number; // antecedência mínima para retirar
   daily_limit?: number | null; // unidades por dia de retirada
+  /** Item da tabela de bolos ("tabela:tabela:tamanho"). */
+  table_ref?: string;
 };
 
 export type PublicStore = {
@@ -250,6 +252,8 @@ export type PublicStore = {
     featured_product_ids?: string[];
   };
   products: PublicProduct[];
+  /** Tamanhos da tabela de bolos que vão para o carrinho (com o sabor). */
+  cake_items?: PublicProduct[];
 };
 
 // opts: escolhas da montagem (etapa → opções). Mesmo produto com escolhas

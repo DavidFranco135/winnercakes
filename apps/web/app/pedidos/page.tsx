@@ -205,8 +205,10 @@ function OrderItemsStrip({ items, products }: { items: OrderItemBrief[]; product
   if (items.length === 0) {
     return <p className="text-xs text-neutral-600">Nenhum produto neste pedido ainda — abra “Detalhes” para adicionar.</p>;
   }
-  // Desconto de cupom e taxa de entrega (itens sem produto) não entram nas fotos.
-  const rows = items.filter((item) => item.product_id).map((item) => ({
+  // Desconto, cupom e taxa de entrega não entram nas fotos; bolo da tabela entra.
+  const rows = items
+    .filter((item) => item.product_id || ((item.unit_price ?? 0) > 0 && item.description && !item.description.startsWith("Taxa de entrega")))
+    .map((item) => ({
     item,
     product: products.find((p) => p.id === item.product_id) ?? null,
   }));
@@ -217,7 +219,7 @@ function OrderItemsStrip({ items, products }: { items: OrderItemBrief[]; product
           <div
             key={i}
             className="relative h-11 w-11 overflow-hidden rounded-lg border-2 border-neutral-950 bg-neutral-800"
-            title={product?.name ?? "Produto"}
+            title={product?.name ?? item.description ?? "Produto"}
           >
             {product?.photo_urls[0] ? (
               // eslint-disable-next-line @next/next/no-img-element
@@ -229,7 +231,7 @@ function OrderItemsStrip({ items, products }: { items: OrderItemBrief[]; product
               />
             ) : (
               <span className="flex h-full w-full items-center justify-center text-sm text-neutral-500">
-                {(product?.name ?? "?").slice(0, 1).toUpperCase()}
+                {(product?.name ?? item.description ?? "?").slice(0, 1).toUpperCase()}
               </span>
             )}
             {item.quantity > 1 && (
@@ -246,7 +248,7 @@ function OrderItemsStrip({ items, products }: { items: OrderItemBrief[]; product
         )}
       </div>
       <p className="line-clamp-2 min-w-0 text-sm text-neutral-300">
-        {rows.map(({ item, product }) => `${item.quantity}× ${product?.name ?? "Produto"}`).join(" · ")}
+        {rows.map(({ item, product }) => `${item.quantity}× ${product?.name ?? item.description ?? "Produto"}`).join(" · ")}
       </p>
     </div>
   );
@@ -1259,10 +1261,10 @@ export default function PedidosPage() {
                               <div className="flex flex-wrap items-center justify-between gap-2">
                                 <span className="min-w-0 flex-1">
                                   <span className="block truncate">
-                                    {!item.product_id && (item.unit_price ?? 0) < 0
-                                      ? "🏷️ Desconto (cupom)"
-                                      : !item.product_id && (order.notes ?? "").includes("🛵 ENTREGA")
-                                        ? "🛵 Taxa de entrega"
+                                    {item.description && !item.product_id
+                                      ? `${(item.unit_price ?? 0) < 0 ? "🏷️" : item.description.startsWith("Taxa") ? "🛵" : "🎂"} ${item.description}`
+                                      : !item.product_id && (item.unit_price ?? 0) < 0
+                                        ? "🏷️ Desconto"
                                         : productName(item.product_id)} · Qtd. {item.quantity}
                                   </span>
                                   <span className="block text-xs text-neutral-500">

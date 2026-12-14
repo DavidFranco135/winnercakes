@@ -231,6 +231,7 @@ def add_order_item(
     quantity: int,
     unit_cost: float | None,
     unit_price: float | None,
+    description: str | None = None,
 ) -> OrderItem:
     order = get_order(db, organization_id=organization_id, order_id=order_id)
 
@@ -264,6 +265,7 @@ def add_order_item(
         quantity=quantity,
         unit_cost=unit_cost,
         unit_price=unit_price,
+        description=description,
     )
 
     items = item_repo.list_for_order(organization_id, order.id)

@@ -966,6 +966,7 @@ class OrderItemRepository:
         quantity: int,
         unit_cost: float | None,
         unit_price: float | None,
+        description: str | None = None,
     ) -> OrderItem:
         item = OrderItem(
             order_id=order_id,
@@ -977,6 +978,7 @@ class OrderItemRepository:
             quantity=quantity,
             unit_cost=unit_cost,
             unit_price=unit_price,
+            description=description,
         )
         doc_ref = self._collection(organization_id, order_id).document(str(item.id))
         doc_ref.set(to_dict(item))

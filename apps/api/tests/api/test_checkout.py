@@ -452,3 +452,40 @@ def test_cancel_frees_delivery_slot_and_coupon(client: TestClient, shop, monkeyp
     # Cancelou: a faixa e o cupom voltam.
     r = _buy(client, slug, pid, **deliv, phone="21900006666")
     assert r.status_code == 200, r.text
+
+
+def test_cake_table_sizes_go_to_cart(client: TestClient, shop, monkeypatch):
+    """Tabela de bolos: tamanho + sabor vai para o carrinho, pelo preço da tabela."""
+    monkeypatch.setattr(checkout, "_check_rate", lambda key, limit=None: None)
+    from src.application.store import use_cases as store_uc
+
+    slug, base, headers = shop["slug"], shop["base"], shop["headers"]
+    settings = client.get(f"{base}/store", headers=headers).json()["settings"]
+    settings.update(
+        cake_tables=[{"title": "Bolo redondo", "photo_url": "", "sizes": [
+            {"label": "P", "detail": "15 fatias", "price": 120}, {"label": "G", "detail": "40 fatias", "price": 260},
+            {"label": "Sob consulta", "detail": "", "price": 0}]}],
+        flavors=[{"name": "Ninho com Nutella"}, {"name": "Red velvet"}],
+        promo_percent=20,
+    )
+    assert client.put(f"{base}/store", json=settings, headers=headers).status_code == 200
+    store_uc._public_cache.clear()
+    pub = client.get(f"/api/v1/public/stores/{slug}").json()
+    items = pub["cake_items"]
+    assert [i["name"] for i in items] == ["Bolo redondo · P", "Bolo redondo · G"]  # sem preço não entra
+    assert items[0]["table_ref"] == "tabela:0:0" and items[0]["option_groups"][0]["title"] == "Sabor do bolo"
+    assert all(i["id"] not in {p["id"] for p in pub["products"]} for i in items)  # não aparece no cardápio
+    g = items[1]
+    # Sem sabor: recusa.
+    r = _buy(client, slug, g["id"], lines=[{"product_id": g["id"], "qty": 1}])
+    assert r.status_code == 409
+    o = _buy(client, slug, g["id"], lines=[{"product_id": g["id"], "qty": 1, "choices": {"sabor": ["red-velvet"]}}]).json()
+    assert o["total"] == 260  # preço da tabela, sem a promoção geral
+    assert o["lines"][0]["choices_text"].endswith("Red velvet")
+    order = client.get(f"{base}/orders", headers=headers).json()[0]
+    assert order["total_amount"] == 260
+    assert order["items"][0]["product_id"] is None and order["items"][0]["description"].startswith("Bolo redondo · G")
+    # Mesmo id para o mesmo tamanho depois de salvar de novo.
+    client.put(f"{base}/store", json=settings, headers=headers)
+    store_uc._public_cache.clear()
+    assert client.get(f"/api/v1/public/stores/{slug}").json()["cake_items"][1]["id"] == g["id"]

@@ -337,8 +337,22 @@ export function Storefront({ slug }: { slug: string }) {
   const productsById = useMemo(() => {
     const map = new Map<string, PublicProduct>();
     store?.products.forEach((p) => map.set(p.id, p));
+    // Tamanhos da tabela de bolos também vão para o carrinho.
+    store?.cake_items?.forEach((p) => map.set(p.id, p));
     return map;
   }, [store]);
+  const cakeByRef = useMemo(() => {
+    const map = new Map<string, string>();
+    store?.cake_items?.forEach((p) => p.table_ref && map.set(p.table_ref, p.id));
+    return map;
+  }, [store]);
+  const pickCake = useCallback(
+    (ref: string) => {
+      const id = cakeByRef.get(ref);
+      if (id) setOpenProductId(id);
+    },
+    [cakeByRef]
+  );
 
   const orderLines: OrderLine[] = useMemo(
     () =>
@@ -571,6 +585,12 @@ export function Storefront({ slug }: { slug: string }) {
     ...(liveFestival && liveFestival.items.length > 0
       ? [{ id: "ao-vivo", title: "Fatias de hoje", hint: "O que tem agora na vitrine", icon: "🍰", live: true }]
       : []),
+    ...(settings.cake_tables?.length
+      ? [{ id: "sec-tabela", title: "Tabela de bolos", hint: "Tamanhos e preços", image: settings.cake_tables.find((t) => t.photo_url)?.photo_url }]
+      : []),
+    ...(settings.flavors?.length
+      ? [{ id: "sec-sabores", title: "Sabores", hint: `${settings.flavors.length} sabores`, image: settings.flavors.find((f) => f.photo_url)?.photo_url }]
+      : []),
     ...(settings.festivals?.length
       ? [
           {
@@ -581,19 +601,13 @@ export function Storefront({ slug }: { slug: string }) {
           },
         ]
       : []),
-    ...(settings.flavors?.length
-      ? [{ id: "sec-sabores", title: "Sabores", hint: `${settings.flavors.length} sabores`, image: settings.flavors.find((f) => f.photo_url)?.photo_url }]
-      : []),
-    ...(settings.cake_tables?.length
-      ? [{ id: "sec-tabela", title: "Tabela de bolos", hint: "Tamanhos e preços", image: settings.cake_tables.find((t) => t.photo_url)?.photo_url }]
-      : []),
     ...(settings.gallery?.length
       ? [{ id: "sec-criacoes", title: "Nossas criações", hint: "Fotos das encomendas", image: settings.gallery[0]?.url }]
       : []),
+    { id: "sec-encomendas", title: "Encomendas", hint: "Bolo da sua festa", icon: "🎂" },
     ...(settings.locations?.length
       ? [{ id: "sec-onde", title: "Onde estamos", hint: settings.locations.map((l) => l.address || l.name).join(" · "), icon: "📍" }]
       : []),
-    { id: "sec-encomendas", title: "Encomendas", hint: "Bolo da sua festa", icon: "🎂" },
     ...(settings.faq?.length ? [{ id: "sec-duvidas", title: "Dúvidas", hint: "Perguntas frequentes", icon: "💬" }] : []),
     ...(settings.loyalty_enabled
       ? [{ id: "fidelidade", title: "Cartão fidelidade", hint: "Ver meus selos", icon: "🎟️", href: "/fidelidade" }]
@@ -886,85 +900,46 @@ export function Storefront({ slug }: { slug: string }) {
 
                 <LiveMenu live={liveFestival} slug={slug} />
 
-                <div id="sec-festival" className="scroll-mt-36">
-                <FestivalsSection
-                  festivals={settings.festivals}
-                  locations={settings.locations}
-                  showLocations={false}
-                  note={settings.festival_note}
-                  heading={<SectionTitle eyebrow="Toda semana" title={<>Festival de <Em>Fatias</Em></>} />}
-                />
-                </div>
-
-                <div id="sec-sabores" className="scroll-mt-36">
-                <FlavorsSection
-                  flavors={settings.flavors}
-                  heading={
-                    <SectionTitle
-                      eyebrow="Escolha o seu favorito"
-                      title={(() => {
-                        const t = (settings.flavors_title || "Sabores das fatias").trim();
-                        const [first, ...rest] = t.split(" ");
-                        return rest.length ? <>{first} <Em>{rest.join(" ")}</Em></> : t;
-                      })()}
-                    />
-                  }
-                  footer={
-                    <div className="flex flex-col items-center gap-3 pt-2">
-                      {/* eslint-disable-next-line @next/next/no-img-element */}
-                      <img
-                        src="/brand/selo-winner.png"
-                        alt="Selo Winner Cakes de qualidade"
-                        loading="lazy"
-                        className="h-44 w-44 drop-shadow-lg sm:h-56 sm:w-56"
-                      />
-                      <p className="text-center font-[family-name:var(--font-display)] text-lg italic text-[var(--accent-text)]">
-                        Feito com amor, para momentos inesquecíveis!
-                      </p>
-                    </div>
-                  }
-                />
-                </div>
-
-                <Reveal>
-                  <a
-                    href={SIGNUP_PATH}
-                    className="fx-spotlight group flex flex-col items-center gap-4 overflow-hidden rounded-[32px] bg-[var(--accent)] px-6 py-7 text-center text-[var(--accent-ink)] shadow-lg transition hover:-translate-y-1 hover:shadow-xl sm:flex-row sm:px-10 sm:text-left"
-                  >
-                    <span className="text-5xl transition group-hover:scale-110 sm:text-6xl">🍰</span>
-                    <span className="flex-1 space-y-1">
-                      <span className="block font-[family-name:var(--font-display)] text-2xl font-semibold sm:text-3xl">Faça seu cadastro</span>
-                      <span className="block text-sm opacity-90">
-                        Leva menos de 1 minuto: receba as novidades e promoções da Winner Cakes.
-                      </span>
-                    </span>
-                    <span className="rounded-full bg-[var(--accent-ink)] px-6 py-3 text-sm font-semibold text-[var(--accent)] shadow transition group-hover:brightness-95">
-                      Quero me cadastrar
-                    </span>
-                  </a>
-                </Reveal>
-
-                <div id="sec-tabela" className="scroll-mt-36">
-                <CakeTablesSection
-                  tables={settings.cake_tables}
-                  note={settings.cake_table_note}
-                  orderLink={(text) => whatsappLink(settings.whatsapp, text)}
-                  heading={<SectionTitle eyebrow="Encomendas" title={<>Tabela de <Em>bolos</Em></>} />}
-                />
-                </div>
-
-                <div id="sec-criacoes" className="scroll-mt-36">
-                <GallerySection
-                  photos={settings.gallery}
-                  heading={<SectionTitle eyebrow="Encomendas e festas" title={<>Nossas <Em>criações</Em></>} />}
-                />
-                </div>
-
-                <div id="sec-onde" className="scroll-mt-36">
-                  <LocationsSection locations={settings.locations} />
-                </div>
-
                 {/* Sem barra de busca nem selos aqui: a lupa fica no topo e os selos no rodapé. */}
+                {categories.length > 0 && (
+                  <section className="space-y-8">
+                    <Reveal>
+                      <SectionTitle eyebrow="Cardápio" title={<>Nossas <Em>delícias</Em></>} />
+                    </Reveal>
+                    <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 sm:gap-5 lg:grid-cols-4">
+                      {categories.map((c, i) => (
+                        <Reveal key={c.id} delay={(i % 4) * 80}>
+                          <button
+                            onClick={() => openCategory(c.id)}
+                            className="fx-spotlight group relative flex aspect-[5/4] w-full overflow-hidden rounded-3xl bg-[var(--accent)] text-left shadow-sm transition duration-500 hover:-translate-y-1 hover:shadow-xl"
+                          >
+                            {c.coverUrl && (
+                              // eslint-disable-next-line @next/next/no-img-element
+                              <img
+                                src={imgSrc(c.coverUrl, IMG_WIDTH.card)}
+                                alt=""
+                                loading="lazy"
+                                style={c.coverStyle}
+                                className="absolute inset-0 h-full w-full object-cover transition duration-700 group-hover:scale-[1.07]"
+                              />
+                            )}
+                            <span className="absolute inset-0 bg-gradient-to-t from-black/75 via-black/20 to-transparent" />
+                            <span className="relative mt-auto block p-4 text-white sm:p-5">
+                              <span className="block font-[family-name:var(--font-display)] text-lg font-semibold leading-tight sm:text-xl">
+                                {c.name}
+                              </span>
+                              <span className="mt-0.5 flex items-center gap-1 text-xs text-white/80">
+                                {c.count} {c.count === 1 ? "produto" : "produtos"}
+                                <IconArrowRight className="h-3.5 w-3.5 transition-transform group-hover:translate-x-1" />
+                              </span>
+                            </span>
+                          </button>
+                        </Reveal>
+                      ))}
+                    </div>
+                  </section>
+                )}
+
 
                 {featuredProducts.length > 0 && (
                   <section className="space-y-6">
@@ -986,44 +961,46 @@ export function Storefront({ slug }: { slug: string }) {
                 )}
               </div>
 
-              {categories.length > 0 && (
-                <section className="space-y-8">
-                  <Reveal>
-                    <SectionTitle eyebrow="Cardápio" title={<>Nossas <Em>delícias</Em></>} />
-                  </Reveal>
-                  <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 sm:gap-5 lg:grid-cols-4">
-                    {categories.map((c, i) => (
-                      <Reveal key={c.id} delay={(i % 4) * 80}>
-                        <button
-                          onClick={() => openCategory(c.id)}
-                          className="fx-spotlight group relative flex aspect-[5/4] w-full overflow-hidden rounded-3xl bg-[var(--accent)] text-left shadow-sm transition duration-500 hover:-translate-y-1 hover:shadow-xl"
-                        >
-                          {c.coverUrl && (
-                            // eslint-disable-next-line @next/next/no-img-element
-                            <img
-                              src={imgSrc(c.coverUrl, IMG_WIDTH.card)}
-                              alt=""
-                              loading="lazy"
-                              style={c.coverStyle}
-                              className="absolute inset-0 h-full w-full object-cover transition duration-700 group-hover:scale-[1.07]"
-                            />
-                          )}
-                          <span className="absolute inset-0 bg-gradient-to-t from-black/75 via-black/20 to-transparent" />
-                          <span className="relative mt-auto block p-4 text-white sm:p-5">
-                            <span className="block font-[family-name:var(--font-display)] text-lg font-semibold leading-tight sm:text-xl">
-                              {c.name}
-                            </span>
-                            <span className="mt-0.5 flex items-center gap-1 text-xs text-white/80">
-                              {c.count} {c.count === 1 ? "produto" : "produtos"}
-                              <IconArrowRight className="h-3.5 w-3.5 transition-transform group-hover:translate-x-1" />
-                            </span>
-                          </span>
-                        </button>
-                      </Reveal>
-                    ))}
+              <div id="sec-tabela" className="scroll-mt-36">
+              <CakeTablesSection
+                tables={settings.cake_tables}
+                note={settings.cake_table_note}
+                orderLink={(text) => whatsappLink(settings.whatsapp, text)}
+                onPick={pickCake}
+                canAdd={(ref) => cakeByRef.has(ref)}
+                heading={<SectionTitle eyebrow="Encomendas" title={<>Tabela de <Em>bolos</Em></>} />}
+              />
+              </div>
+
+              <div id="sec-sabores" className="scroll-mt-36">
+              <FlavorsSection
+                flavors={settings.flavors}
+                heading={
+                  <SectionTitle
+                    eyebrow="Escolha o seu favorito"
+                    title={(() => {
+                      const t = (settings.flavors_title || "Sabores das fatias").trim();
+                      const [first, ...rest] = t.split(" ");
+                      return rest.length ? <>{first} <Em>{rest.join(" ")}</Em></> : t;
+                    })()}
+                  />
+                }
+                footer={
+                  <div className="flex flex-col items-center gap-3 pt-2">
+                    {/* eslint-disable-next-line @next/next/no-img-element */}
+                    <img
+                      src="/brand/selo-winner.png"
+                      alt="Selo Winner Cakes de qualidade"
+                      loading="lazy"
+                      className="h-44 w-44 drop-shadow-lg sm:h-56 sm:w-56"
+                    />
+                    <p className="text-center font-[family-name:var(--font-display)] text-lg italic text-[var(--accent-text)]">
+                      Feito com amor, para momentos inesquecíveis!
+                    </p>
                   </div>
-                </section>
-              )}
+                }
+              />
+              </div>
 
               {settings.production_days?.trim() && (
                 <Reveal>
@@ -1048,6 +1025,23 @@ export function Storefront({ slug }: { slug: string }) {
                     ))}
                 </div>
               )}
+
+              <div id="sec-festival" className="scroll-mt-36">
+              <FestivalsSection
+                festivals={settings.festivals}
+                locations={settings.locations}
+                showLocations={false}
+                note={settings.festival_note}
+                heading={<SectionTitle eyebrow="Toda semana" title={<>Festival de <Em>Fatias</Em></>} />}
+              />
+              </div>
+
+              <div id="sec-criacoes" className="scroll-mt-36">
+              <GallerySection
+                photos={settings.gallery}
+                heading={<SectionTitle eyebrow="Encomendas e festas" title={<>Nossas <Em>criações</Em></>} />}
+              />
+              </div>
 
               <Reveal>
                 <section id="sec-encomendas" className="grid scroll-mt-36 items-center gap-8 rounded-[32px] border border-[var(--line)] bg-[var(--accent-soft)] p-8 sm:p-12 lg:grid-cols-[1.2fr_1fr]">
@@ -1081,6 +1075,28 @@ export function Storefront({ slug }: { slug: string }) {
                   </ul>
                 </section>
               </Reveal>
+
+              <Reveal>
+                <a
+                  href={SIGNUP_PATH}
+                  className="fx-spotlight group flex flex-col items-center gap-4 overflow-hidden rounded-[32px] bg-[var(--accent)] px-6 py-7 text-center text-[var(--accent-ink)] shadow-lg transition hover:-translate-y-1 hover:shadow-xl sm:flex-row sm:px-10 sm:text-left"
+                >
+                  <span className="text-5xl transition group-hover:scale-110 sm:text-6xl">🍰</span>
+                  <span className="flex-1 space-y-1">
+                    <span className="block font-[family-name:var(--font-display)] text-2xl font-semibold sm:text-3xl">Faça seu cadastro</span>
+                    <span className="block text-sm opacity-90">
+                      Leva menos de 1 minuto: receba as novidades e promoções da Winner Cakes.
+                    </span>
+                  </span>
+                  <span className="rounded-full bg-[var(--accent-ink)] px-6 py-3 text-sm font-semibold text-[var(--accent)] shadow transition group-hover:brightness-95">
+                    Quero me cadastrar
+                  </span>
+                </a>
+              </Reveal>
+
+              <div id="sec-onde" className="scroll-mt-36">
+                <LocationsSection locations={settings.locations} />
+              </div>
 
               <div id="sec-duvidas" className="scroll-mt-36">
               <FaqSection
@@ -1301,6 +1317,8 @@ export function Storefront({ slug }: { slug: string }) {
                 tables={settings.cake_tables}
                 note={settings.cake_table_note}
                 orderLink={(text) => whatsappLink(settings.whatsapp, text)}
+                onPick={pickCake}
+                canAdd={(ref) => cakeByRef.has(ref)}
                 heading={<p className="text-[11px] font-semibold uppercase tracking-[0.2em] text-[var(--accent-text)]">Tabela de bolos</p>}
               />
               <div className="grid gap-5 sm:grid-cols-2">

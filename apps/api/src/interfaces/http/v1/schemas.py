@@ -406,6 +406,7 @@ class OrderItemBrief(BaseModel):
     product_id: UUID | None
     quantity: int
     unit_price: float | None
+    description: str | None = None
 
 
 class OrderResponse(BaseModel):
@@ -472,6 +473,7 @@ class OrderItemResponse(BaseModel):
     unit_price: float | None
     status: str
     created_at: datetime
+    description: str | None = None
 
     model_config = {"from_attributes": True}
 
@@ -1384,6 +1386,8 @@ class PublicProduct(BaseModel):
     option_groups: list[ProductOptionGroup] = Field(default_factory=list)
     lead_days: int = 0
     daily_limit: int | None = None
+    # Item da tabela de bolos ("tabela:posição da tabela:posição do tamanho").
+    table_ref: str = ""
 
 
 class StorePing(BaseModel):
@@ -1735,6 +1739,8 @@ class PublicStoreResponse(BaseModel):
     name: str
     settings: PublicStoreSettings
     products: list[PublicProduct]
+    # Tamanhos da tabela de bolos, prontos para ir ao carrinho (com o sabor).
+    cake_items: list[PublicProduct] = Field(default_factory=list)
 
 
 # ---------------------------------------------------------------------------

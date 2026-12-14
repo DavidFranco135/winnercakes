@@ -336,14 +336,21 @@ def _create_gestor_order(db: Session, org_id: UUID, o: StoreWebOrder) -> str:
         status="order",
     )
     order_id = order.id if isinstance(order.id, UUID) else UUID(str(order.id))
+    repo = ProductRepository(db)
     for line in o.lines:
+        # Tamanho da tabela de bolos não é produto cadastrado: vai com o nome.
+        try:
+            real = repo.get(org_id, UUID(line.product_id)) is not None
+        except ValueError:
+            real = False
         add_order_item(
             db,
             organization_id=org_id,
             order_id=order_id,
             project_id=None,
             project_version_id=None,
-            product_id=UUID(line.product_id),
+            description=None if real else (f"{line.name} — {line.choices_text}" if line.choices_text else line.name)[:200],
+            product_id=UUID(line.product_id) if real else None,
             machine_id=None,
             material_id=None,
             quantity=line.qty,
@@ -354,19 +361,19 @@ def _create_gestor_order(db: Session, org_id: UUID, o: StoreWebOrder) -> str:
         add_order_item(
             db, organization_id=org_id, order_id=order_id, project_id=None, project_version_id=None,
             product_id=None, machine_id=None, material_id=None, quantity=1, unit_cost=None,
-            unit_price=o.delivery_fee,
+            unit_price=o.delivery_fee, description=f"Taxa de entrega ({o.zone})",
         )
     if o.tier_discount:
         add_order_item(
             db, organization_id=org_id, order_id=order_id, project_id=None, project_version_id=None,
             product_id=None, machine_id=None, material_id=None, quantity=1, unit_cost=None,
-            unit_price=-o.tier_discount,
+            unit_price=-o.tier_discount, description=f"Desconto do pedido ({o.tier_label})",
         )
     if o.discount:
         add_order_item(
             db, organization_id=org_id, order_id=order_id, project_id=None, project_version_id=None,
             product_id=None, machine_id=None, material_id=None, quantity=1, unit_cost=None,
-            unit_price=-o.discount,
+            unit_price=-o.discount, description=f"Cupom {o.coupon}",
         )
     if o.status == "pago":
         fresh = get_order(db, organization_id=org_id, order_id=order_id)
@@ -562,7 +569,8 @@ def create(db: Session, *, slug: str, payload: StoreCheckoutCreate, client_key: 
 
     # Preço sempre do catálogo público (com os descontos do produto/promoção)
     # e das escolhas da montagem.
-    catalog = {str(p.id): p for p in get_public_store(db, slug=slug).products}
+    public = get_public_store(db, slug=slug)
+    catalog = {str(p.id): p for p in [*public.products, *public.cake_items]}
     lines: list[StoreCheckoutLine] = []
     tier_items: list[tuple[float, float, int, bool]] = []  # cheio, com desconto, qtd, fora das promoções
     lead = 0
@@ -721,7 +729,10 @@ def _take_stock(db: Session, org_id: UUID, lines: list[StoreCheckoutLine]) -> di
     repo = ProductRepository(db)
     products = {}
     for pid, qty in want.items():
-        product = repo.get(org_id, UUID(pid))
+        try:
+            product = repo.get(org_id, UUID(pid))
+        except ValueError:
+            product = None
         if product is None or product.stock_quantity is None:
             continue
         if product.stock_quantity < qty:

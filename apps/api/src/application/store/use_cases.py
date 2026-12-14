@@ -1,4 +1,6 @@
+import re
 import time
+import uuid
 from datetime import datetime
 from uuid import UUID
 from zoneinfo import ZoneInfo
@@ -13,6 +15,8 @@ from src.infrastructure.repositories import (
     ProductRepository,
 )
 from src.interfaces.http.v1.schemas import (
+    ProductOption,
+    ProductOptionGroup,
     PublicCategory,
     PublicProduct,
     PublicStoreResponse,
@@ -126,6 +130,56 @@ def _checkout_public(db: Session, org, settings) -> dict:
         "delivery_car_extra": settings.delivery_car_extra,
         "product_delivery": settings.product_delivery if delivery else {},
     }
+
+
+_CAKE_NS = uuid.UUID("6b1f6c1e-5a1d-4c55-9a52-77a7c2a5e0a1")
+
+
+def _slug(text: str) -> str:
+    import unicodedata
+
+    t = unicodedata.normalize("NFKD", text).encode("ascii", "ignore").decode().lower()
+    return re.sub(r"[^a-z0-9]+", "-", t).strip("-")[:40] or "x"
+
+
+def cake_items(settings) -> list[PublicProduct]:
+    """Cada tamanho da tabela de bolos vira um item que vai para o carrinho, com
+    o sabor escolhido entre os sabores do site. O id é fixo para o mesmo nome
+    de tabela e tamanho; o preço é sempre o da tabela (sem promoções)."""
+    flavors = [f.name for f in settings.flavors if f.name.strip()]
+    groups = (
+        [
+            ProductOptionGroup(
+                id="sabor", title="Sabor do bolo", min=1, max=1,
+                options=[ProductOption(id=_slug(n), name=n, price=0, available=True) for n in flavors][:60],
+            )
+        ]
+        if flavors
+        else []
+    )
+    out: list[PublicProduct] = []
+    for ti, table in enumerate(settings.cake_tables):
+        for si, size in enumerate(table.sizes):
+            if not size.price or size.price <= 0:
+                continue
+            out.append(
+                PublicProduct(
+                    id=uuid.uuid5(_CAKE_NS, f"{table.title}|{size.label}"),
+                    name=f"{table.title} · {size.label}",
+                    description=None,
+                    size=size.detail or None,
+                    photo_urls=[table.photo_url] if table.photo_url else [],
+                    photo_focus=[],
+                    price=round(float(size.price), 2),
+                    stock_quantity=None,
+                    available=True,
+                    featured=False,
+                    promo_excluded=True,
+                    option_groups=groups,
+                    table_ref=f"tabela:{ti}:{si}",
+                )
+            )
+    return out
 
 
 def get_public_store(db: Session, *, slug: str) -> PublicStoreResponse:
@@ -284,6 +338,7 @@ def get_public_store(db: Session, *, slug: str) -> PublicStoreResponse:
             **_checkout_public(db, org, settings),
         ),
         products=products,
+        cake_items=cake_items(settings),
     )
     _public_cache[slug] = (time.monotonic(), response)
     return response

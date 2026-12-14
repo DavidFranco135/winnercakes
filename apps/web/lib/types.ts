@@ -157,6 +157,7 @@ export type OrderItemBrief = {
   product_id: string | null;
   quantity: number;
   unit_price: number | null;
+  description?: string | null;
 };
 
 export type Order = {
@@ -182,6 +183,7 @@ export type OrderItem = {
   quantity: number;
   unit_cost: number | null;
   unit_price: number | null;
+  description?: string | null;
   status: string;
   created_at: string;
 };

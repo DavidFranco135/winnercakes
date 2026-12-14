@@ -361,7 +361,7 @@ def test_order_list_includes_item_summaries(client: TestClient):
 
     listed = client.get(f"/api/v1/organizations/{org_id}/orders", headers=headers).json()
     assert listed[0]["items"] == [
-        {"product_id": product["id"], "quantity": 3, "unit_price": 10.0}
+        {"product_id": product["id"], "quantity": 3, "unit_price": 10.0, "description": None}
     ]
 
 

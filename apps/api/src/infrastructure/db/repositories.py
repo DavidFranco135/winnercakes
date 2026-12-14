@@ -990,6 +990,7 @@ class OrderItemRepository:
         quantity: int,
         unit_cost: float | None,
         unit_price: float | None,
+        description: str | None = None,
     ) -> OrderItem:
         item = OrderItem(
             order_id=order_id,
@@ -1001,6 +1002,7 @@ class OrderItemRepository:
             quantity=quantity,
             unit_cost=unit_cost,
             unit_price=unit_price,
+            description=description,
         )
         self.session.add(item)
         self.session.flush()

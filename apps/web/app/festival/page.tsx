@@ -1173,6 +1173,10 @@ export default function FestivalPage() {
             <p className="text-sm text-neutral-400">
               Coloque quantas fatias de cada sabor e quantas unidades de cada bebida/produto vão para o festival. Durante as vendas você pode aumentar (chegou mais um bolo) — o que já foi vendido continua contado.
             </p>
+            <p className="rounded border border-neutral-800 bg-neutral-900/60 px-3 py-2 text-xs text-neutral-400">
+              📦 Este é o estoque <b>do festival</b>. As fatias vendidas pelo site em qualquer dia (retirada na fábrica) usam o
+              estoque de cada fatia em <b>Produtos</b> — um não mexe no outro.
+            </p>
             <div className="flex flex-wrap items-center gap-2 text-sm text-neutral-300">
               Cada bolo rende
               <input

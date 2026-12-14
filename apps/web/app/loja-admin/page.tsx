@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { useAuth } from "@/lib/auth-context";
 import { apiFetch, ApiError, uploadImage } from "@/lib/api-client";
@@ -56,9 +56,49 @@ function newCategoryId(): string {
 const input =
   "w-full rounded border border-neutral-700 bg-neutral-900 px-3 py-2 text-sm placeholder:text-neutral-600";
 
+// Abas de Minha Loja: cada quadro pertence a uma aba (pelo título).
+const TABS = [
+  { id: "geral", label: "📊 Visão geral" },
+  { id: "cardapio", label: "🍰 Cardápio" },
+  { id: "vendas", label: "🛍️ Vendas e entrega" },
+  { id: "festival", label: "📅 Festival e locais" },
+  { id: "aparencia", label: "🎨 Aparência" },
+  { id: "conteudo", label: "📷 Fotos e dúvidas" },
+] as const;
+type TabId = (typeof TABS)[number]["id"];
+const CARD_TAB: Record<string, TabId> = {
+  "Link da loja pública": "geral",
+  Categorias: "cardapio",
+  "Produtos na loja": "cardapio",
+  "Ordem dos destaques": "cardapio",
+  Sabores: "cardapio",
+  "Tabela de bolos": "cardapio",
+  "Pagamento e retirada pelo site": "vendas",
+  "Entrega por bairro": "vendas",
+  "Cupons de desconto": "vendas",
+  "Descontos e promoções": "vendas",
+  "Cartão fidelidade": "vendas",
+  "Festivais de Fatias e locais": "festival",
+  "Logo da loja": "aparencia",
+  "Capa com slides": "aparencia",
+  "Informações da loja": "aparencia",
+  "Diferenciais e faixa do topo": "aparencia",
+  Aparência: "aparencia",
+  "Fundo da loja": "aparencia",
+  "Confiança, prazo e aparência": "aparencia",
+  "Galeria de fotos": "conteudo",
+  "Dúvidas frequentes": "conteudo",
+};
+const ActiveTab = createContext<TabId>("geral");
+
 function Card({ title, hint, children }: { title: string; hint?: string; children: React.ReactNode }) {
+  const active = useContext(ActiveTab);
+  // Fica montado (não perde o que está sendo digitado), só escondido.
   return (
-    <section className="space-y-4 rounded-xl border border-neutral-800 bg-neutral-950/50 p-4 sm:p-5">
+    <section
+      hidden={(CARD_TAB[title] ?? "geral") !== active}
+      className="space-y-4 rounded-xl border border-neutral-800 bg-neutral-950/50 p-4 sm:p-5"
+    >
       <div>
         <h2 className="font-medium">{title}</h2>
         {hint && <p className="text-xs text-neutral-500">{hint}</p>}
@@ -113,6 +153,25 @@ export default function LojaAdminPage() {
   // A loja foi salva em outra aba/aparelho depois que esta página abriu:
   // salvar daqui apagaria aquelas mudanças, então pergunta antes.
   const [conflict, setConflict] = useState(false);
+  const [tab, setTab] = useState<TabId>("geral");
+  useEffect(() => {
+    try {
+      const saved = sessionStorage.getItem("minha-loja-aba") as TabId | null;
+      // eslint-disable-next-line react-hooks/set-state-in-effect
+      if (saved && TABS.some((t) => t.id === saved)) setTab(saved);
+    } catch {
+      /* sem armazenamento */
+    }
+  }, []);
+  const pickTab = (id: TabId) => {
+    setTab(id);
+    try {
+      sessionStorage.setItem("minha-loja-aba", id);
+    } catch {
+      /* sem armazenamento */
+    }
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  };
   const [couponUses, setCouponUses] = useState<Record<string, number>>({});
 
   const load = useCallback(async () => {
@@ -614,8 +673,28 @@ export default function LojaAdminPage() {
         {isLoading ? (
           <p className="text-neutral-500">Carregando…</p>
         ) : (
-          <>
-            {accessToken && currentOrganizationId && (
+          <ActiveTab.Provider value={tab}>
+            <nav
+              aria-label="Partes de Minha Loja"
+              className="sticky top-14 z-20 -mx-4 overflow-x-auto border-b border-neutral-800 bg-[var(--background,#1c100c)]/95 px-4 backdrop-blur sm:mx-0 sm:rounded-xl sm:border"
+            >
+              <div className="flex w-max gap-1 py-2">
+                {TABS.map((t) => (
+                  <button
+                    key={t.id}
+                    type="button"
+                    onClick={() => pickTab(t.id)}
+                    aria-current={tab === t.id ? "page" : undefined}
+                    className={`whitespace-nowrap rounded-full px-3.5 py-1.5 text-sm transition ${
+                      tab === t.id ? "bg-rose-600 font-semibold text-white" : "text-neutral-300 hover:bg-neutral-800"
+                    }`}
+                  >
+                    {t.label}
+                  </button>
+                ))}
+              </div>
+            </nav>
+            {accessToken && currentOrganizationId && tab === "geral" && (
               <VisitStats orgPath={orgPath} accessToken={accessToken} />
             )}
             <Card title="Link da loja pública" hint="Compartilhe com seus clientes. Não precisa de login.">
@@ -702,7 +781,7 @@ export default function LojaAdminPage() {
               />
             </Card>
 
-            <Card title="Tabela de bolos" hint="Formatos (Redondos, Quadrados…) com tamanhos, rendimento e preço. Na loja, cada tamanho abre o WhatsApp já com o pedido escrito.">
+            <Card title="Tabela de bolos" hint="Formatos (Redondos, Quadrados…) com tamanhos, rendimento e preço. Na loja, a cliente toca no tamanho, escolhe o sabor e o bolo vai para o pedido (tamanho sem preço abre o WhatsApp).">
               <CakeTablesEditor
                 tables={settings.cake_tables ?? []}
                 note={settings.cake_table_note ?? ""}
@@ -1828,7 +1907,7 @@ export default function LojaAdminPage() {
                 </ul>
               )}
             </Card>
-          </>
+          </ActiveTab.Provider>
         )}
       </div>
 
