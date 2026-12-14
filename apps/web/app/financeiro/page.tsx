@@ -214,7 +214,7 @@ export default function FinanceiroPage() {
             <select
               value={pendingFilter}
               onChange={(e) => setPendingFilter(e.target.value as typeof pendingFilter)}
-              className="rounded border border-neutral-700 bg-neutral-900 px-3 py-2 text-sm"
+              className="rounded border border-neutral-700 bg-neutral-900 min-w-0 max-w-full px-3 py-2 text-sm"
             >
               <option value="">Pagos e pendentes</option>
               <option value="receber">Só a receber (receitas pendentes)</option>

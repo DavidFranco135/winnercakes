@@ -1759,7 +1759,7 @@ export default function LojaAdminPage() {
                             ↓
                           </button>
                         </div>
-                        <div className="flex w-full gap-2 sm:w-auto">
+                        <div className="flex w-full flex-wrap gap-2 sm:w-auto">
                         <button
                           onClick={() => toggleId("featured_product_ids", p.id)}
                           disabled={hidden}
