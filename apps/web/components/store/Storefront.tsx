@@ -595,6 +595,9 @@ export function Storefront({ slug }: { slug: string }) {
       : []),
     { id: "sec-encomendas", title: "Encomendas", hint: "Bolo da sua festa", icon: "🎂" },
     ...(settings.faq?.length ? [{ id: "sec-duvidas", title: "Dúvidas", hint: "Perguntas frequentes", icon: "💬" }] : []),
+    ...(settings.loyalty_enabled
+      ? [{ id: "fidelidade", title: "Cartão fidelidade", hint: "Ver meus selos", icon: "🎟️", href: "/fidelidade" }]
+      : []),
   ];
 
 
@@ -619,6 +622,9 @@ export function Storefront({ slug }: { slug: string }) {
     ...settings.highlights
       .filter((h) => h.title.trim())
       .map((h) => (h.text.trim() ? `${h.title.trim()} · ${h.text.trim()}` : h.title.trim())),
+    ...(settings.loyalty_enabled
+      ? [`Cartão fidelidade: a cada ${settings.loyalty_goal ?? 10} pedidos, ganhe ${settings.loyalty_reward || "um mimo"}`]
+      : []),
     "Pedidos pelo WhatsApp, sem cadastro",
     ...(settings.production_days?.trim() ? [`Prazo de produção: ${settings.production_days.trim()}`] : []),
   ];

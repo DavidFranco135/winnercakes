@@ -1215,6 +1215,13 @@ class StoreSettings(BaseModel):
     checkout_min_days: int = Field(default=1, ge=0, le=60)  # antecedência mínima
     # Cupons de desconto (valem no "Pagar e retirar").
     coupons: list[StoreCoupon] = Field(default_factory=list, max_length=60)
+    # Cartão fidelidade: 1 selo por pedido pago (acima do mínimo); ao juntar
+    # `loyalty_goal` selos, a cliente ganha `loyalty_reward`.
+    loyalty_enabled: bool = False
+    loyalty_goal: int = Field(default=10, ge=2, le=50)
+    loyalty_reward: str = Field(default="1 fatia de bolo grátis", max_length=80)
+    loyalty_min_total: float = Field(default=0, ge=0, le=100_000)
+    loyalty_start: str = Field(default="", pattern=r"^(\d{4}-\d{2}-\d{2})?$")  # conta pedidos a partir de
     gallery: list[StoreGalleryPhoto] = Field(
         default_factory=lambda: [StoreGalleryPhoto(url=u, caption=c) for u, c in _DEFAULT_GALLERY],
         max_length=30,
@@ -1418,6 +1425,10 @@ class PublicStoreSettings(BaseModel):
     checkout_min_days: int = 1
     pickup_options: list["PickupOption"] = Field(default_factory=list)
     coupons_enabled: bool = False  # mostra o campo "Tem cupom?" (os códigos não vão para o site)
+    loyalty_enabled: bool = False
+    loyalty_goal: int = 10
+    loyalty_reward: str = ""
+    loyalty_min_total: float = 0
 
 
 class PickupOption(BaseModel):
@@ -1447,6 +1458,22 @@ class StoreCheckoutCreate(BaseModel):
     notes: str = Field(default="", max_length=500)
     return_url: str = Field(default="", max_length=300)
     coupon: str = Field(default="", max_length=20)
+
+
+class LoyaltyLookup(BaseModel):
+    phone: str = Field(min_length=10, max_length=20)
+
+
+class LoyaltyCard(BaseModel):
+    """Situação do cartão fidelidade de uma cliente."""
+
+    found: bool = True
+    stamps: int = 0  # selos no cartão atual (0..goal)
+    goal: int = 10
+    available: int = 0  # prêmios disponíveis para resgatar
+    redeemed: int = 0
+    total: int = 0  # pedidos que contaram
+    reward: str = ""
 
 
 class CouponCheck(BaseModel):

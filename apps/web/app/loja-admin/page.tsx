@@ -1147,6 +1147,69 @@ export default function LojaAdminPage() {
             </Card>
 
             <Card
+              title="Cartão fidelidade"
+              hint="Cada pedido pago (ou entregue) vale 1 selo para a cliente. Ao completar o cartão ela ganha o prêmio; você entrega e marca em Clientes → 🎁 Entregar prêmio. A cliente consulta os selos no site, em Menu → Cartão fidelidade (pelo WhatsApp)."
+            >
+              <label className="flex items-center gap-3 text-sm">
+                <input
+                  type="checkbox"
+                  checked={Boolean(settings.loyalty_enabled)}
+                  onChange={(e) => update({ loyalty_enabled: e.target.checked })}
+                  className="h-4 w-4"
+                />
+                <span className="font-medium">Ligar o cartão fidelidade</span>
+              </label>
+              <div className="grid gap-3 sm:grid-cols-2">
+                <label className="space-y-1">
+                  <span className="block text-xs text-neutral-500">Selos para completar o cartão</span>
+                  <input
+                    type="number"
+                    min={2}
+                    max={50}
+                    className={input}
+                    value={settings.loyalty_goal ?? 10}
+                    onChange={(e) => update({ loyalty_goal: Math.max(2, Math.min(50, Math.floor(Number(e.target.value) || 2))) })}
+                  />
+                </label>
+                <label className="space-y-1">
+                  <span className="block text-xs text-neutral-500">Prêmio</span>
+                  <input
+                    className={input}
+                    maxLength={80}
+                    value={settings.loyalty_reward ?? ""}
+                    placeholder="1 fatia de bolo grátis"
+                    onChange={(e) => update({ loyalty_reward: e.target.value })}
+                  />
+                </label>
+                <label className="space-y-1">
+                  <span className="block text-xs text-neutral-500">Pedido mínimo para ganhar selo (R$, 0 = qualquer)</span>
+                  <input
+                    type="number"
+                    min={0}
+                    step={1}
+                    inputMode="decimal"
+                    className={input}
+                    value={settings.loyalty_min_total || ""}
+                    onChange={(e) => update({ loyalty_min_total: Math.max(0, Number(e.target.value) || 0) })}
+                  />
+                </label>
+                <label className="space-y-1">
+                  <span className="block text-xs text-neutral-500">Contar pedidos a partir de (vazio = todos)</span>
+                  <input
+                    type="date"
+                    className={input}
+                    value={settings.loyalty_start ?? ""}
+                    onChange={(e) => update({ loyalty_start: e.target.value })}
+                  />
+                </label>
+              </div>
+              <p className="text-xs text-neutral-500">
+                Valem os pedidos de Pedidos (do site e os que você lança) que estão pagos, em produção ou entregues. Pedido
+                cancelado ou ainda “a pagar” não conta. Os selos são contados pelo cadastro da cliente (WhatsApp).
+              </p>
+            </Card>
+
+            <Card
               title="Descontos e promoções"
               hint="Promoção em todos os itens (ex.: Black Friday) e descontos por valor do pedido (ex.: 20% a partir de R$ 500). Os avisos aparecem na faixa do topo e num banner da página inicial, e o desconto é calculado no carrinho e na mensagem do WhatsApp. Desconto de um produto só: em Produtos → Editar."
             >

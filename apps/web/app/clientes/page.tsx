@@ -7,6 +7,7 @@ import { useAuth } from "@/lib/auth-context";
 import { apiFetch, ApiError } from "@/lib/api-client";
 import { formatCurrency, formatDate } from "@/lib/format";
 import type { Customer, Order, Product } from "@/lib/types";
+import type { LoyaltyCard } from "@/lib/store";
 import { AppShell } from "@/components/AppShell";
 import { ContactsImport } from "@/components/ContactsImport";
 import { BirthdaysCard, useBirthdays } from "@/components/BirthdaysCard";
@@ -81,6 +82,9 @@ export default function ClientesPage() {
   const [showForm, setShowForm] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [search, setSearch] = useState("");
+  const [cards, setCards] = useState<Record<string, LoyaltyCard>>({});
+  const [loyaltyOn, setLoyaltyOn] = useState(false);
+  const [redeeming, setRedeeming] = useState<string | null>(null);
 
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
@@ -103,12 +107,34 @@ export default function ClientesPage() {
       setCustomers(data);
       setOrders(ordersData);
       setProducts(productsData);
+      // Cartão fidelidade (selos): só se estiver ligado em Minha Loja.
+      apiFetch<{ settings: { loyalty_enabled?: boolean } }>(`${orgPath}/store`, { accessToken })
+        .then(async (st) => {
+          setLoyaltyOn(!!st.settings.loyalty_enabled);
+          if (st.settings.loyalty_enabled) setCards(await apiFetch<Record<string, LoyaltyCard>>(`${orgPath}/loyalty`, { accessToken }));
+        })
+        .catch(() => {});
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Falha ao carregar clientes.");
     } finally {
       setIsLoading(false);
     }
   }, [accessToken, currentOrganizationId, orgPath]);
+
+  async function redeem(c: Customer) {
+    const card = cards[c.id];
+    if (!card || !accessToken) return;
+    if (!window.confirm(`Entregar o prêmio do cartão fidelidade (${card.reward}) para ${c.name}? O cartão dela recomeça.`)) return;
+    setRedeeming(c.id);
+    try {
+      const next = await apiFetch<LoyaltyCard>(`${orgPath}/loyalty/${c.id}/redeem`, { method: "POST", accessToken });
+      setCards((prev) => ({ ...prev, [c.id]: next }));
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "Não deu para registrar o resgate.");
+    } finally {
+      setRedeeming(null);
+    }
+  }
 
   useEffect(() => {
     if (status === "unauthenticated") {
@@ -334,8 +360,27 @@ export default function ClientesPage() {
                         )}
                         <span className="text-neutral-600">· Cadastrado em {formatDate(c.created_at)}</span>
                       </p>
+                      {loyaltyOn && cards[c.id] && (
+                        <p className="pt-0.5 text-xs">
+                          <span
+                            className={`rounded px-2 py-0.5 ${cards[c.id].available ? "bg-emerald-950 text-emerald-300" : "bg-rose-950/60 text-rose-200"}`}
+                          >
+                            🎟️ {cards[c.id].available ? `Cartão completo! Prêmio: ${cards[c.id].reward}` : `${cards[c.id].stamps}/${cards[c.id].goal} selos`}
+                            {cards[c.id].redeemed ? ` · já ganhou ${cards[c.id].redeemed}` : ""}
+                          </span>
+                        </p>
+                      )}
                     </button>
                     <div className="flex shrink-0 gap-3 text-sm">
+                      {loyaltyOn && (cards[c.id]?.available ?? 0) > 0 && (
+                        <button
+                          onClick={() => redeem(c)}
+                          disabled={redeeming === c.id}
+                          className="rounded border border-emerald-500/60 px-2 text-emerald-300 hover:bg-emerald-500/10 disabled:opacity-40"
+                        >
+                          🎁 Entregar prêmio
+                        </button>
+                      )}
                       <button onClick={() => startEdit(c)} className="text-blue-400 hover:underline">
                         Editar
                       </button>

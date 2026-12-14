@@ -11,6 +11,8 @@ from src.interfaces.http.v1.dashboard import router as dashboard_router
 from src.interfaces.http.v1.festival import payments_router as festival_payments_router
 from src.interfaces.http.v1.checkout import public_router as checkout_public_router
 from src.interfaces.http.v1.checkout import router as checkout_router
+from src.interfaces.http.v1.loyalty import public_router as loyalty_public_router
+from src.interfaces.http.v1.loyalty import router as loyalty_router
 from src.interfaces.http.v1.festival import public_router as festival_public_router
 from src.interfaces.http.v1.festival import router as festival_router
 from src.interfaces.http.v1.finance import router as finance_router
@@ -54,5 +56,7 @@ router.include_router(festival_router)
 router.include_router(festival_public_router)
 router.include_router(checkout_router)
 router.include_router(checkout_public_router)
+router.include_router(loyalty_router)
+router.include_router(loyalty_public_router)
 router.include_router(festival_payments_router)
 router.include_router(staff_router)

@@ -53,6 +53,10 @@ const BUILTIN: Template[] = [
     text: "Oi, {nome}! 🍰 Essa semana tem Festival de Fatias da Winner Cakes! Abrimos às 13h e ficamos até acabarem as fatias. Veja os sabores: winnercakes.pages.dev",
   },
   {
+    title: "Cartão fidelidade",
+    text: "Oi, {nome}! 🎟️ A Winner Cakes agora tem cartão fidelidade: cada pedido vale 1 selo e, completando o cartão, você ganha um presente! Veja seus selos: winnercakes.pages.dev/fidelidade",
+  },
+  {
     title: "Cupom de desconto",
     text: "Oi, {nome}! 🎁 Presente pra você: use o cupom NATAL10 e ganhe 10% OFF no seu pedido pelo site (Pagar e retirar): winnercakes.pages.dev",
   },

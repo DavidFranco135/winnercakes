@@ -195,6 +195,7 @@ export type MenuSection = {
   image?: string;
   icon?: string; // emoji quando não há foto
   live?: boolean;
+  href?: string; // abre outra página em vez de rolar até a seção
 };
 
 export function MobileMenu({
@@ -313,7 +314,7 @@ export function MobileMenu({
                 {sections.map((sec, i) => (
                   <button
                     key={sec.id}
-                    onClick={() => pick(() => onSection(sec.id))}
+                    onClick={() => pick(() => (sec.href ? (window.location.href = sec.href) : onSection(sec.id)))}
                     style={{ animationDelay: open ? `${60 + i * 40}ms` : undefined }}
                     className={`group relative flex h-24 flex-col justify-end overflow-hidden rounded-2xl border border-[var(--line)] p-2.5 text-left transition active:scale-[0.97] ${
                       open ? "animate-fade-up" : ""

@@ -134,12 +134,28 @@ export type StoreSettings = {
   pickup_options?: PickupOption[];
   /** Mostra "Tem cupom?" no Pagar e retirar (os códigos ficam só no servidor). */
   coupons_enabled?: boolean;
+  /** Cartão fidelidade (selos). */
+  loyalty_enabled?: boolean;
+  loyalty_goal?: number;
+  loyalty_reward?: string;
+  loyalty_min_total?: number;
+  loyalty_start?: string;
   /** Só no gestor (Minha Loja). */
   coupons?: StoreCoupon[];
   // Montagem por produto (kits) e regras de produção.
   product_builders?: Record<string, ProductOptionGroup[]>;
   product_lead_days?: Record<string, number>;
   product_daily_limit?: Record<string, number>;
+};
+
+export type LoyaltyCard = {
+  found: boolean;
+  stamps: number;
+  goal: number;
+  available: number;
+  redeemed: number;
+  total: number;
+  reward: string;
 };
 
 export type StoreCoupon = {
