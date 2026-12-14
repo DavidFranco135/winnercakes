@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { useAuth } from "@/lib/auth-context";
-import { apiFetch, ApiError } from "@/lib/api-client";
+import { apiFetch, ApiError, cachedGet, readPageCache } from "@/lib/api-client";
 import { formatCurrency, formatDate } from "@/lib/format";
 import { ORDER_STATUSES } from "@/lib/types";
 import type {
@@ -420,14 +420,28 @@ export default function PedidosPage() {
 
   const load = useCallback(async () => {
     if (!accessToken || !currentOrganizationId) return;
-    setIsLoading(true);
+    // Abre na hora com o que veio da última vez; os dados novos chegam logo depois.
+    const cached = readPageCache<Order[]>(`${orgPath}/orders`);
+    if (cached) {
+      setOrders(cached);
+      setCustomers(readPageCache<Customer[]>(`${orgPath}/customers`) ?? []);
+      setProducts(readPageCache<Product[]>(`${orgPath}/products`) ?? []);
+      setIsLoading(false);
+    } else {
+      setIsLoading(true);
+    }
+    // Pagamentos do site (Pix/cartão) que ainda não viraram pedido: confere em
+    // paralelo e, se entrou pedido novo, recarrega a lista.
+    apiFetch<{ added: number }>(`${orgPath}/checkout/sync`, { method: "POST", accessToken })
+      .then((r) => {
+        if (r?.added) cachedGet<Order[]>(`${orgPath}/orders`, accessToken).then(setOrders).catch(() => {});
+      })
+      .catch(() => {});
     try {
-      // Pagamentos do site (Pix/cartão) que ainda não viraram pedido: confere antes.
-      await apiFetch(`${orgPath}/checkout/sync`, { method: "POST", accessToken }).catch(() => {});
       const [ordersData, customersData, productsData, profilesData] = await Promise.all([
-        apiFetch<Order[]>(`${orgPath}/orders`, { accessToken }),
-        apiFetch<Customer[]>(`${orgPath}/customers`, { accessToken }),
-        apiFetch<Product[]>(`${orgPath}/products`, { accessToken }),
+        cachedGet<Order[]>(`${orgPath}/orders`, accessToken),
+        cachedGet<Customer[]>(`${orgPath}/customers`, accessToken),
+        cachedGet<Product[]>(`${orgPath}/products`, accessToken),
         apiFetch<CostProfile[]>(`${orgPath}/cost-profiles`, { accessToken }),
       ]);
       setOrders(ordersData);

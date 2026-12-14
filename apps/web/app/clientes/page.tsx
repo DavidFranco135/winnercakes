@@ -4,7 +4,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useAuth } from "@/lib/auth-context";
-import { apiFetch, ApiError } from "@/lib/api-client";
+import { apiFetch, ApiError, cachedGet, readPageCache } from "@/lib/api-client";
 import { formatCurrency, formatDate } from "@/lib/format";
 import type { Customer, Order, Product } from "@/lib/types";
 import type { LoyaltyCard } from "@/lib/store";
@@ -97,12 +97,18 @@ export default function ClientesPage() {
 
   const load = useCallback(async () => {
     if (!accessToken || !currentOrganizationId) return;
-    setIsLoading(true);
+    const cached = readPageCache<Customer[]>(`${orgPath}/customers`);
+    if (cached) {
+      setCustomers(cached);
+      setOrders(readPageCache<Order[]>(`${orgPath}/orders`) ?? []);
+      setProducts(readPageCache<Product[]>(`${orgPath}/products`) ?? []);
+      setIsLoading(false);
+    } else setIsLoading(true);
     try {
       const [data, ordersData, productsData] = await Promise.all([
-        apiFetch<Customer[]>(`${orgPath}/customers`, { accessToken }),
-        apiFetch<Order[]>(`${orgPath}/orders`, { accessToken }),
-        apiFetch<Product[]>(`${orgPath}/products`, { accessToken }),
+        cachedGet<Customer[]>(`${orgPath}/customers`, accessToken),
+        cachedGet<Order[]>(`${orgPath}/orders`, accessToken),
+        cachedGet<Product[]>(`${orgPath}/products`, accessToken),
       ]);
       setCustomers(data);
       setOrders(ordersData);

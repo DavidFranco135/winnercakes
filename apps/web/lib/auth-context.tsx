@@ -3,7 +3,7 @@
 import { markOwnerDeviceOnLogin } from "@/lib/visits";
 import { createContext, useCallback, useContext, useEffect, useState } from "react";
 import { usePathname } from "next/navigation";
-import { apiFetch, ApiError, setLiveToken, setSessionRenewer } from "./api-client";
+import { apiFetch, ApiError, clearPageCache, setLiveToken, setSessionRenewer } from "./api-client";
 import type { AuthResponse, MeResponse, Membership, User } from "./types";
 
 type AuthStatus = "loading" | "authenticated" | "unauthenticated";
@@ -47,6 +47,49 @@ function writeStoredRefreshToken(token: string | null): void {
   }
 }
 
+// Sessão pronta guardada no aparelho (acesso de 15 min + usuário e lojas):
+// ao abrir o gestor de novo, entra na hora e confere tudo em segundo plano,
+// em vez de esperar 2 idas ao servidor antes de mostrar qualquer tela.
+const BOOT_KEY = "studio_boot";
+type Boot = { token: string; exp: number; user: User; organizations: Membership[] };
+
+function tokenExp(token: string): number {
+  try {
+    const payload = JSON.parse(atob(token.split(".")[1].replace(/-/g, "+").replace(/_/g, "/")));
+    return typeof payload.exp === "number" ? payload.exp * 1000 : 0;
+  } catch {
+    return 0;
+  }
+}
+
+function bootStore(): Storage | null {
+  try {
+    // "Manter conectado" (há refresh guardado) → fica no aparelho; senão só nesta aba.
+    return readStoredRefreshToken() ? window.localStorage : window.sessionStorage;
+  } catch {
+    return null;
+  }
+}
+
+function readBoot(): Boot | null {
+  try {
+    const raw = window.localStorage.getItem(BOOT_KEY) ?? window.sessionStorage.getItem(BOOT_KEY);
+    return raw ? (JSON.parse(raw) as Boot) : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeBoot(boot: Boot | null): void {
+  try {
+    window.localStorage.removeItem(BOOT_KEY);
+    window.sessionStorage.removeItem(BOOT_KEY);
+    if (boot) bootStore()?.setItem(BOOT_KEY, JSON.stringify(boot));
+  } catch {
+    // sem armazenamento: segue sem atalho
+  }
+}
+
 // Refresh tokens rotate on use, so two concurrent refreshes with the same
 // token would make the second fail and log the user out; share one call.
 let refreshInFlight: Promise<AuthResponse> | null = null;
@@ -73,6 +116,11 @@ function refreshSession(): Promise<AuthResponse> {
   return refreshInFlight;
 }
 
+function rememberToken(token: string) {
+  const boot = readBoot();
+  if (boot) writeBoot({ ...boot, token, exp: tokenExp(token) });
+}
+
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [status, setStatus] = useState<AuthStatus>("loading");
   const [user, setUser] = useState<User | null>(null);
@@ -94,17 +142,43 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setUser(me.user);
     setOrganizations(me.organizations);
     setCurrentOrganizationId((prev) => prev ?? me.organizations[0]?.organization.id ?? null);
+    writeBoot({ token, exp: tokenExp(token), user: me.user, organizations: me.organizations });
   }, []);
 
   useEffect(() => {
     if (isPublicPage) return;
+    const boot = readBoot();
+    const signedIn = (token: string) => {
+      setAccessToken(token);
+      markOwnerDeviceOnLogin();
+      setStatus("authenticated");
+    };
+    if (boot) {
+      // Mostra o gestor já com o usuário e a loja guardados (lidos do aparelho,
+      // só existem no navegador — por isso aqui e não no estado inicial).
+      // eslint-disable-next-line react-hooks/set-state-in-effect
+      setUser(boot.user);
+      setOrganizations(boot.organizations);
+      setCurrentOrganizationId((prev) => prev ?? boot.organizations[0]?.organization.id ?? null);
+    }
     (async () => {
       try {
+        if (boot && boot.exp - Date.now() > 60_000) {
+          // Acesso ainda vale: entra na hora; confere usuário/lojas por trás.
+          signedIn(boot.token);
+          loadMe(boot.token).catch(() => undefined);
+          return;
+        }
         const tokens = await refreshSession();
-        setAccessToken(tokens.access_token);
-        await loadMe(tokens.access_token);
-        { markOwnerDeviceOnLogin(); setStatus("authenticated"); }
+        if (boot) {
+          signedIn(tokens.access_token);
+          loadMe(tokens.access_token).catch(() => undefined);
+        } else {
+          await loadMe(tokens.access_token);
+          signedIn(tokens.access_token);
+        }
       } catch {
+        writeBoot(null);
         setStatus("unauthenticated");
       }
     })();
@@ -117,13 +191,24 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       refreshSession()
         .then((tokens) => {
           setLiveToken(tokens.access_token);
+          rememberToken(tokens.access_token);
           return tokens.access_token;
         })
-        .catch(() => null)
+        .catch((err) => {
+          // Sessão encerrada de verdade (saiu em outro aparelho, senha trocada…): volta ao login.
+          if (err instanceof ApiError && err.status === 401) {
+            writeBoot(null);
+            setStatus("unauthenticated");
+          }
+          return null;
+        })
     );
     const intervalId = setInterval(() => {
       refreshSession()
-        .then((tokens) => setLiveToken(tokens.access_token))
+        .then((tokens) => {
+          setLiveToken(tokens.access_token);
+          rememberToken(tokens.access_token);
+        })
         .catch(() => undefined);
     }, REFRESH_INTERVAL_MS);
     // Em segundo plano o celular pausa o timer acima e o acesso (15 min)
@@ -131,7 +216,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     const onVisible = () => {
       if (document.visibilityState !== "visible") return;
       refreshSession()
-        .then((tokens) => setLiveToken(tokens.access_token))
+        .then((tokens) => {
+          setLiveToken(tokens.access_token);
+          rememberToken(tokens.access_token);
+        })
         .catch(() => undefined);
     };
     document.addEventListener("visibilitychange", onVisible);
@@ -186,6 +274,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       body: JSON.stringify({ refresh_token: readStoredRefreshToken() }),
     }).catch(() => undefined);
     writeStoredRefreshToken(null);
+    writeBoot(null);
+    clearPageCache();
     setAccessToken(null);
     setUser(null);
     setOrganizations([]);

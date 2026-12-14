@@ -17,7 +17,7 @@ import {
   YAxis,
 } from "recharts";
 import { useAuth } from "@/lib/auth-context";
-import { apiFetch, ApiError } from "@/lib/api-client";
+import { apiFetch, ApiError, cachedGet, readPageCache } from "@/lib/api-client";
 import { formatCurrency } from "@/lib/format";
 import type { DashboardData } from "@/lib/types";
 import { AppShell } from "@/components/AppShell";
@@ -97,12 +97,14 @@ export default function DashboardPage() {
 
   const loadDashboard = useCallback(async () => {
     if (!accessToken || !currentOrganizationId) return;
-    setIsLoading(true);
+    const path = `/api/v1/organizations/${currentOrganizationId}/dashboard`;
+    const cached = readPageCache<DashboardData>(path);
+    if (cached) {
+      setData(cached);
+      setIsLoading(false);
+    } else setIsLoading(true);
     try {
-      const result = await apiFetch<DashboardData>(
-        `/api/v1/organizations/${currentOrganizationId}/dashboard`,
-        { accessToken }
-      );
+      const result = await cachedGet<DashboardData>(path, accessToken);
       setData(result);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Falha ao carregar o painel.");

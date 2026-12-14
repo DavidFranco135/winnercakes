@@ -175,3 +175,40 @@ export async function uploadImage(
   }
   return (await response.json()) as { url: string };
 }
+
+
+// ---------------------------------------------------------------------------
+// Telas do gestor que abrem na hora: mostra o que veio da última vez e atualiza
+// logo em seguida (as listas mudam pouco entre uma abertura e outra).
+const PAGE_CACHE_PREFIX = "gc:";
+
+export function clearPageCache(): void {
+  try {
+    for (const key of Object.keys(window.localStorage)) {
+      if (key.startsWith(PAGE_CACHE_PREFIX)) window.localStorage.removeItem(key);
+    }
+  } catch {
+    // sem armazenamento
+  }
+}
+
+export function readPageCache<T>(path: string): T | null {
+  try {
+    const raw = window.localStorage.getItem(PAGE_CACHE_PREFIX + path);
+    return raw ? (JSON.parse(raw) as T) : null;
+  } catch {
+    return null;
+  }
+}
+
+/** GET que guarda a resposta para a próxima abertura da tela. */
+export async function cachedGet<T>(path: string, accessToken: string | null | undefined): Promise<T> {
+  const data = await apiFetch<T>(path, { accessToken });
+  try {
+    const text = JSON.stringify(data);
+    if (text.length < 1_500_000) window.localStorage.setItem(PAGE_CACHE_PREFIX + path, text);
+  } catch {
+    // cheio ou sem armazenamento: só não guarda
+  }
+  return data;
+}
