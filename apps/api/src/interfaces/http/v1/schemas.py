@@ -816,6 +816,25 @@ class StoreFestival(BaseModel):
     maps_url: str = Field(default="", max_length=600)
 
 
+class ProductOption(BaseModel):
+    """Uma escolha numa etapa de montagem (ex.: "20 pessoas", "Ninho")."""
+
+    id: str = Field(min_length=1, max_length=40)
+    name: str = Field(min_length=1, max_length=80)
+    price: float = Field(default=0, ge=0, le=100000)  # soma ao preço do produto
+    available: bool = True
+
+
+class ProductOptionGroup(BaseModel):
+    """Etapa de montagem do produto pelo cliente (ex.: "Sabores dos docinhos")."""
+
+    id: str = Field(min_length=1, max_length=40)
+    title: str = Field(min_length=1, max_length=80)
+    min: int = Field(default=1, ge=0, le=50)
+    max: int = Field(default=1, ge=1, le=50)
+    options: list[ProductOption] = Field(default_factory=list, max_length=60)
+
+
 class StoreLocation(BaseModel):
     """Ponto fixo onde a loja costuma estar (festival, feira, retirada)."""
 
@@ -1094,6 +1113,11 @@ class StoreSettings(BaseModel):
     model_urls: dict[str, str] = Field(default_factory=dict)
     # Descontos (% OFF) por produto: {id do produto: porcentagem}.
     product_discounts: dict[str, float] = Field(default_factory=dict)
+    # Montagem pelo cliente (kits, bolos sob encomenda): etapas por produto.
+    product_builders: dict[str, list[ProductOptionGroup]] = Field(default_factory=dict)
+    # Antecedência mínima (dias) e limite de unidades por dia de retirada.
+    product_lead_days: dict[str, int] = Field(default_factory=dict)
+    product_daily_limit: dict[str, int] = Field(default_factory=dict)
     # Promoção geral (ex.: Black Friday 10% em tudo), com datas opcionais
     # (AAAA-MM-DD, horário de Brasília; vazio = sem limite).
     promo_percent: float = Field(default=0, ge=0, le=90)
@@ -1164,6 +1188,26 @@ class StoreSettings(BaseModel):
         max_length=30,
     )
 
+    @field_validator("product_builders")
+    @classmethod
+    def _valid_builders(cls, value: dict[str, list[ProductOptionGroup]]) -> dict[str, list[ProductOptionGroup]]:
+        if len(value) > 200:
+            raise ValueError("Montagem em produtos demais.")
+        out = {}
+        for pid, groups in value.items():
+            groups = [g for g in groups[:12] if g.options]
+            for g in groups:
+                if g.min > g.max:
+                    g.min = g.max
+            if groups:
+                out[str(pid)[:64]] = groups
+        return out
+
+    @field_validator("product_lead_days", "product_daily_limit")
+    @classmethod
+    def _valid_product_ints(cls, value: dict[str, int]) -> dict[str, int]:
+        return {str(k)[:64]: max(0, min(365, int(v))) for k, v in list(value.items())[:300] if int(v) > 0}
+
     @field_validator("product_discounts")
     @classmethod
     def _valid_product_discounts(cls, value: dict[str, float]) -> dict[str, float]:
@@ -1222,6 +1266,10 @@ class PublicProduct(BaseModel):
     discount_percent: float = 0
     # Fora das promoções gerais e do desconto por valor do pedido.
     promo_excluded: bool = False
+    # Montagem pelo cliente (só opções disponíveis), antecedência e limite/dia.
+    option_groups: list[ProductOptionGroup] = Field(default_factory=list)
+    lead_days: int = 0
+    daily_limit: int | None = None
 
 
 class StorePing(BaseModel):
@@ -1342,6 +1390,7 @@ class PickupOption(BaseModel):
 class StoreCheckoutLineIn(BaseModel):
     product_id: str = Field(min_length=1, max_length=64)
     qty: int = Field(ge=1, le=100)
+    choices: dict[str, list[str]] = Field(default_factory=dict)  # etapa → opções
 
 
 class StoreCheckoutCreate(BaseModel):
@@ -1361,6 +1410,7 @@ class StoreCheckoutLine(BaseModel):
     name: str
     qty: int
     price: float
+    choices_text: str = ""  # "Tamanho: 20 pessoas · Docinhos: Brigadeiro, Ninho"
 
 
 class StoreWebOrder(BaseModel):
@@ -1391,6 +1441,7 @@ class StoreWebOrder(BaseModel):
     checkout_url: str = ""
     test_mode: bool = False
     stock_taken: dict[str, int] = Field(default_factory=dict)  # devolve se não pagar
+    limit_taken: dict[str, int] = Field(default_factory=dict)  # vagas do dia de retirada
 
 
 class PublicStoreWebOrder(BaseModel):

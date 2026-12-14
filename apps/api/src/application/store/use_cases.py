@@ -88,6 +88,16 @@ def _active_promo_percent(settings) -> float:
     return float(settings.promo_percent)
 
 
+def _public_groups(groups) -> list:
+    """Etapas de montagem como o cliente vê: só as opções disponíveis."""
+    out = []
+    for g in groups:
+        options = [o for o in g.options if o.available]
+        if options:
+            out.append(g.model_copy(update={"options": options, "max": min(g.max, len(options)), "min": min(g.min, len(options))}))
+    return out
+
+
 def _checkout_public(db: Session, org, settings) -> dict:
     """Compra com retirada pelo site: formas de pagamento liberadas e locais."""
     from src.application.store import checkout  # evita import circular
@@ -187,6 +197,9 @@ def get_public_store(db: Session, *, slug: str) -> PublicStoreResponse:
                     settings.product_discounts.get(str(product.id), 0.0),
                 ),
                 promo_excluded=str(product.id) in excluded,
+                option_groups=_public_groups(settings.product_builders.get(str(product.id), [])),
+                lead_days=settings.product_lead_days.get(str(product.id), 0),
+                daily_limit=settings.product_daily_limit.get(str(product.id)),
             )
         )
 

@@ -194,6 +194,9 @@ def _order_note(o: StoreWebOrder) -> str:
         f"Pagamento: {state}",
         f"WhatsApp: {o.phone}",
     ]
+    for line in o.lines:
+        if line.choices_text:
+            lines.append(f"• {line.qty}× {line.name} — {line.choices_text}")
     if o.notes:
         lines.append(f"Obs.: {o.notes}")
     return "\n".join(lines)
@@ -260,27 +263,113 @@ def create(db: Session, *, slug: str, payload: StoreCheckoutCreate, client_key: 
             days = ", ".join(_WEEKDAY[d] for d in option.weekdays)
             raise FestivalOrderError(f"A retirada nesse local é só: {days}.")
 
-    # Preço sempre do catálogo público (com os descontos do produto/promoção).
+    # Preço sempre do catálogo público (com os descontos do produto/promoção)
+    # e das escolhas da montagem.
     catalog = {str(p.id): p for p in get_public_store(db, slug=slug).products}
     lines: list[StoreCheckoutLine] = []
+    lead = 0
     for line in payload.lines:
         product = catalog.get(line.product_id)
         if product is None or product.price_on_request or product.price <= 0:
             raise FestivalOrderError("Um dos produtos não pode ser comprado pelo site. Peça pelo WhatsApp.")
-        unit = round(product.price * (1 - (product.discount_percent or 0) / 100), 2)
-        lines.append(StoreCheckoutLine(product_id=str(product.id), name=product.name, qty=line.qty, price=unit))
+        extra, text = _apply_choices(product, line.choices)
+        unit = round((product.price + extra) * (1 - (product.discount_percent or 0) / 100), 2)
+        lines.append(
+            StoreCheckoutLine(product_id=str(product.id), name=product.name, qty=line.qty, price=unit, choices_text=text)
+        )
+        lead = max(lead, product.lead_days)
+    min_day = (date.fromisoformat(day) + timedelta(days=max(lead, settings.checkout_min_days))).isoformat()
+    if pickup_date < min_day:
+        raise FestivalOrderError(f"Para esses produtos, a retirada é a partir de {_br(min_day)}.")
     total = round(sum(x.qty * x.price for x in lines), 2)
     phone = re.sub(r"\D", "", payload.phone)
     if len(phone) < 10:
         raise FestivalOrderError("Confira o número do WhatsApp.")
 
     # Quantidade limitada (estoque do produto): desconta já; volta se não pagar.
-    taken = _take_stock(db, org_id, lines)
+    limits = {str(p.id): p.daily_limit for p in catalog.values() if p.daily_limit}
+    slots = _take_slots(db, org_id, pickup_date, lines, limits)
     try:
-        return _create_order(db, org, org_id, slug, settings, payload, option, pickup_date, lines, total, phone, mp, taken)
+        taken = _take_stock(db, org_id, lines)
+    except Exception:
+        _release_slots(db, org_id, pickup_date, slots)
+        raise
+    try:
+        return _create_order(
+            db, org, org_id, slug, settings, payload, option, pickup_date, lines, total, phone, mp, taken, slots
+        )
     except Exception:
         _release_stock(db, org_id, taken)
+        _release_slots(db, org_id, pickup_date, slots)
         raise
+
+
+def _apply_choices(product, choices: dict[str, list[str]]) -> tuple[float, str]:
+    """Confere as escolhas da montagem e devolve (acréscimo no preço, resumo)."""
+    groups = product.option_groups
+    if not groups:
+        return 0.0, ""
+    extra = 0.0
+    parts: list[str] = []
+    for g in groups:
+        picked = list(dict.fromkeys(choices.get(g.id, [])))
+        by_id = {o.id: o for o in g.options}
+        if any(pid not in by_id for pid in picked):
+            raise FestivalOrderError(f"{product.name}: uma opção de “{g.title}” não está mais disponível.")
+        if len(picked) < g.min or len(picked) > g.max:
+            need = f"{g.min}" if g.min == g.max else f"de {g.min} a {g.max}"
+            raise FestivalOrderError(f"{product.name}: em “{g.title}” escolha {need}.")
+        if picked:
+            extra += sum(by_id[pid].price for pid in picked)
+            parts.append(f"{g.title}: {', '.join(by_id[pid].name for pid in picked)}")
+    return round(extra, 2), " · ".join(parts)
+
+
+def _slot_key(pickup_date: str) -> str:
+    return "K" + pickup_date.replace("-", "")
+
+
+def _take_slots(db: Session, org_id: UUID, pickup_date: str, lines, limits: dict[str, int]) -> dict[str, int]:
+    """Limite de unidades por dia de retirada (ex.: 5 kits por dia)."""
+    want: dict[str, int] = {}
+    names: dict[str, str] = {}
+    for line in lines:
+        if line.product_id in limits:
+            want[line.product_id] = want.get(line.product_id, 0) + line.qty
+            names[line.product_id] = line.name
+    if not want:
+        return {}
+
+    def fn(current: dict | None):
+        doc = dict(current or {})
+        used = dict(doc.get("used", {}))
+        for pid, qty in want.items():
+            left = limits[pid] - used.get(pid, 0)
+            if qty > left:
+                raise FestivalOrderError(
+                    f"{names[pid]}: não há mais vagas para {_br(pickup_date)}. Escolha outro dia."
+                    if left <= 0
+                    else f"{names[pid]}: para {_br(pickup_date)} só dá para pedir mais {left}."
+                )
+        for pid, qty in want.items():
+            used[pid] = used.get(pid, 0) + qty
+        return {"used": used}, None
+
+    FestivalLiveRepository(db).update(org_id, _slot_key(pickup_date), fn)
+    return want
+
+
+def _release_slots(db: Session, org_id: UUID, pickup_date: str, slots: dict[str, int]) -> None:
+    if not slots:
+        return
+
+    def fn(current: dict | None):
+        used = dict((current or {}).get("used", {}))
+        for pid, qty in slots.items():
+            used[pid] = max(0, used.get(pid, 0) - qty)
+        return {"used": used}, None
+
+    FestivalLiveRepository(db).update(org_id, _slot_key(pickup_date), fn)
 
 
 def _take_stock(db: Session, org_id: UUID, lines: list[StoreCheckoutLine]) -> dict[str, int]:
@@ -329,7 +418,7 @@ def _clear_public(db: Session, org_id: UUID) -> None:
     store_use_cases._public_cache.clear()
 
 
-def _create_order(db, org, org_id, slug, settings, payload, option, pickup_date, lines, total, phone, mp, taken):
+def _create_order(db, org, org_id, slug, settings, payload, option, pickup_date, lines, total, phone, mp, taken, slots):
     day = today_brt()
     now = datetime.now(UTC)
     order_id = secrets.token_hex(12)
@@ -353,6 +442,7 @@ def _create_order(db, org, org_id, slug, settings, payload, option, pickup_date,
             pickup_date=pickup_date,
             pickup_hours=option.hours,
             stock_taken=taken,
+            limit_taken=slots,
             notes=" ".join(payload.notes.split()),
             status="a_pagar" if payload.payment == "local" else "aguardando",
             created_at=now.isoformat(),
@@ -406,7 +496,7 @@ def _create_order(db, org, org_id, slug, settings, payload, option, pickup_date,
             )
             attach(mp_order_id=charge.id, pix_code=charge.pix_code, pix_url=charge.pix_url)
     except PaymentProviderError:
-        attach(status="cancelado", stock_taken={})
+        attach(status="cancelado", stock_taken={}, limit_taken={})
         raise
     return _view(box["order"], whatsapp)
 
@@ -442,9 +532,13 @@ def _sync(db: Session, org_id: UUID, day: str, o: StoreWebOrder) -> StoreWebOrde
                         x.status = "expirado"
                         freed.update(x.stock_taken)
                         x.stock_taken = {}
+                        freed_slots.update(x.limit_taken)
+                        x.limit_taken = {}
 
+            freed_slots: dict = {}
             _mutate(db, org_id, day, ch_exp)
             _release_stock(db, org_id, freed)
+            _release_slots(db, org_id, o.pickup_date, freed_slots)
         return o
     box: dict = {}
 
@@ -518,9 +612,13 @@ def cancel_public(db: Session, *, slug: str, token: str) -> PublicStoreWebOrder:
                     x.status = "cancelado"
                     freed.update(x.stock_taken)
                     x.stock_taken = {}
+                    freed_slots.update(x.limit_taken)
+                    x.limit_taken = {}
 
+        freed_slots: dict = {}
         _mutate(db, org_id, day, ch)
         _release_stock(db, org_id, freed)
+        _release_slots(db, org_id, o.pickup_date, freed_slots)
         o.status = "cancelado"
     return _view(o, _load_settings(org.settings).whatsapp)
 

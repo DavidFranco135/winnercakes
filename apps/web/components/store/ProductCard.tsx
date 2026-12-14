@@ -125,6 +125,9 @@ export function ProductCard({
             <p className="text-sm font-semibold text-[var(--accent-text)]">{priceLabel(product)}</p>
           ) : (
             <div className="min-w-0">
+              {(product.option_groups ?? []).some((g) => g.options.some((o) => (o.price ?? 0) > 0)) && (
+                <p className="text-[11px] text-[var(--muted)]">a partir de</p>
+              )}
               <p className="font-[family-name:var(--font-display)] text-xl font-semibold text-[var(--ink)]">
                 <PriceTag product={product} finalClassName={product.discount_percent ? "text-[#c2372f]" : ""} />
               </p>

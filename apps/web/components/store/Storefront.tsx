@@ -6,7 +6,7 @@ import { apiFetch, ApiError } from "@/lib/api-client";
 import { SIGNUP_PATH, signupFromOrder } from "@/lib/signup";
 import { formatCurrency } from "@/lib/format";
 import type { CartLine, OrderLine, PublicProduct, PublicStore, StoreSlide } from "@/lib/store";
-import { festivalDateParts, upcomingFestivals, computeTotals, darkVariant, storeBackground, formatPercent, isBrandLogo, promoNotices, unitPrice, formatWhatsappDisplay, logoForTheme, instagramEmbedUrl, priceLabel, themeVars, whatsappLink } from "@/lib/store";
+import { applyChoices, lineKey, festivalDateParts, upcomingFestivals, computeTotals, darkVariant, storeBackground, formatPercent, isBrandLogo, promoNotices, unitPrice, formatWhatsappDisplay, logoForTheme, instagramEmbedUrl, priceLabel, themeVars, whatsappLink } from "@/lib/store";
 import { focusStyle } from "@/lib/focus";
 import { matchesSearch } from "@/lib/search";
 import { trackStoreEvent, useVisitTracker } from "@/lib/visits";
@@ -343,8 +343,20 @@ export function Storefront({ slug }: { slug: string }) {
   const orderLines: OrderLine[] = useMemo(
     () =>
       lines
-        .map((l) => ({ product: productsById.get(l.id), qty: l.qty, note: l.note }))
-        .filter((l): l is OrderLine => !!l.product && l.product.available),
+        .map((l): OrderLine | null => {
+          const product = productsById.get(l.id);
+          if (!product) return null;
+          const { extra, text } = applyChoices(product, l.opts);
+          return {
+            product: extra ? { ...product, price: Math.round((product.price + extra) * 100) / 100 } : product,
+            qty: l.qty,
+            note: l.note,
+            key: lineKey(l),
+            opts: l.opts,
+            choices: text,
+          };
+        })
+        .filter((l): l is OrderLine => !!l && l.product.available),
     [lines, productsById]
   );
   const units = orderLines.reduce((sum, l) => sum + l.qty, 0);
@@ -389,17 +401,18 @@ export function Storefront({ slug }: { slug: string }) {
     return Math.min(max, qty);
   };
 
+  // Linha do carrinho pela chave (produto + escolhas da montagem).
   const setLine = useCallback(
-    (id: string, qty: number, note?: string) => {
+    (id: string, qty: number, note?: string, opts?: Record<string, string[]>, key?: string) => {
       setLines((prev) => {
-        const existing = prev.find((l) => l.id === id);
-        const nextQty = clampQty(id, qty);
-        if (nextQty <= 0) return prev.filter((l) => l.id !== id);
+        const k = key ?? lineKey({ id, opts });
+        const existing = prev.find((l) => lineKey(l) === k);
+        const productId = existing?.id ?? id;
+        const nextQty = clampQty(productId, qty);
+        if (nextQty <= 0) return prev.filter((l) => lineKey(l) !== k);
         if (existing)
-          return prev.map((l) =>
-            l.id === id ? { ...l, qty: nextQty, note: note ?? l.note } : l
-          );
-        return [...prev, { id, qty: nextQty, note: note ?? "" }];
+          return prev.map((l) => (lineKey(l) === k ? { ...l, qty: nextQty, note: note ?? l.note } : l));
+        return [...prev, { id, qty: nextQty, note: note ?? "", ...(opts ? { opts } : {}) }];
       });
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -696,21 +709,26 @@ export function Storefront({ slug }: { slug: string }) {
     }, 80);
   };
 
-  const qtyOf = (id: string) => lines.find((l) => l.id === id)?.qty ?? 0;
+  const qtyOf = (id: string) => lines.filter((l) => l.id === id).reduce((sum, l) => sum + l.qty, 0);
 
-  const cardFor = (product: PublicProduct) => (
-    <ProductCard
-      key={product.id}
-      product={product}
-      qty={qtyOf(product.id)}
-      onOpen={() => setOpenProductId(product.id)}
-      onAdd={() => {
-        setLine(product.id, 1);
-        showToast(`${product.name} adicionado ao pedido`);
-      }}
-      onChangeQty={(q) => setLine(product.id, q)}
-    />
-  );
+  // Produto com montagem (kit): o "+" abre a janela para escolher as opções.
+  const cardFor = (product: PublicProduct) => {
+    const builder = (product.option_groups ?? []).length > 0;
+    return (
+      <ProductCard
+        key={product.id}
+        product={product}
+        qty={builder ? 0 : qtyOf(product.id)}
+        onOpen={() => setOpenProductId(product.id)}
+        onAdd={() => {
+          if (builder) return setOpenProductId(product.id);
+          setLine(product.id, 1);
+          showToast(`${product.name} adicionado ao pedido`);
+        }}
+        onChangeQty={(q) => (builder ? setOpenProductId(product.id) : setLine(product.id, q))}
+      />
+    );
+  };
 
   const steps = [
     { title: "Escolha as delícias", text: "Navegue pelo cardápio e toque no produto para ver fotos, tamanhos e sabores." },
@@ -1568,12 +1586,17 @@ export function Storefront({ slug }: { slug: string }) {
           productionDays={settings.production_days}
           shareUrl={productLink(openProduct.id)}
           promoActive={(settings.promo_percent ?? 0) > 0 || (settings.cart_tiers ?? []).length > 0}
-          line={lines.find((l) => l.id === openProduct.id)}
+          line={(openProduct.option_groups ?? []).length ? undefined : lines.find((l) => l.id === openProduct.id)}
           storeName={storeName}
           whatsapp={settings.whatsapp}
           onClose={() => setOpenProductId(null)}
-          onSave={(qty, note) => {
-            setLine(openProduct.id, qty, note);
+          onSave={(qty, note, opts) => {
+            if (opts) {
+              // Montagem: soma à mesma combinação, se já existir no carrinho.
+              const k = lineKey({ id: openProduct.id, opts });
+              const same = lines.find((l) => lineKey(l) === k);
+              setLine(openProduct.id, (same?.qty ?? 0) + qty, note, opts);
+            } else setLine(openProduct.id, qty, note);
             setOpenProductId(null);
             showToast(`${openProduct.name} no seu pedido`);
           }}
@@ -1588,11 +1611,12 @@ export function Storefront({ slug }: { slug: string }) {
         customer={customer}
         onCustomer={setCustomer}
         onClose={() => setCartOpen(false)}
-        onQty={(id, qty) => setLine(id, qty)}
-        onNote={(id, note) =>
-          setLines((prev) => prev.map((l) => (l.id === id ? { ...l, note } : l)))
-        }
-        onRemove={(id) => setLines((prev) => prev.filter((l) => l.id !== id))}
+        onQty={(key, qty) => {
+          const l = lines.find((x) => lineKey(x) === key);
+          if (l) setLine(l.id, qty, undefined, l.opts, key);
+        }}
+        onNote={(key, note) => setLines((prev) => prev.map((l) => (lineKey(l) === key ? { ...l, note } : l)))}
+        onRemove={(key) => setLines((prev) => prev.filter((l) => lineKey(l) !== key))}
         onClear={() => setLines([])}
         onBrowse={() => goTab(1)}
         onSent={() => {

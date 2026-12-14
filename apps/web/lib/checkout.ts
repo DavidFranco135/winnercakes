@@ -14,7 +14,7 @@ export type WebOrder = {
   token: string;
   code: string;
   name: string;
-  lines: { product_id: string; name: string; qty: number; price: number }[];
+  lines: { product_id: string; name: string; qty: number; price: number; choices_text?: string }[];
   total: number;
   payment: CheckoutMethod;
   pickup: string;
@@ -42,7 +42,7 @@ export function createWebOrder(
     name: string;
     phone: string;
     birth_date?: string | null;
-    lines: { product_id: string; qty: number }[];
+    lines: { product_id: string; qty: number; choices?: Record<string, string[]> }[];
     payment: CheckoutMethod;
     pickup: string;
     pickup_date: string;

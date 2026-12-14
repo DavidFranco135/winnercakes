@@ -1,8 +1,8 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { CartLine, PublicProduct } from "@/lib/store";
-import { priceLabel, unitPrice, whatsappLink } from "@/lib/store";
+import type { CartLine, ProductOptionGroup, PublicProduct } from "@/lib/store";
+import { applyChoices, choiceProblem, formatBRL, priceLabel, unitPrice, whatsappLink } from "@/lib/store";
 import { useOverlayHistory } from "@/lib/use-overlay-history";
 import {
   IconChevronLeft,
@@ -34,7 +34,7 @@ export function ProductModal({
   storeName: string;
   whatsapp: string;
   onClose: () => void;
-  onSave: (qty: number, note: string) => void;
+  onSave: (qty: number, note: string, opts?: Record<string, string[]>) => void;
   related?: PublicProduct[];
   onOpenProduct?: (id: string) => void;
   productionDays?: string;
@@ -45,6 +45,24 @@ export function ProductModal({
   const [photo, setPhoto] = useState(0);
   const [qty, setQty] = useState(line?.qty ?? 1);
   const [note, setNote] = useState(line?.note ?? "");
+  // Montagem pelo cliente: escolhas por etapa. Etapa de 1 opção com só uma
+  // possibilidade já vem marcada.
+  const groups = product.option_groups ?? [];
+  const initialOpts = () =>
+    Object.fromEntries(groups.filter((g) => g.min >= 1 && g.options.length === 1).map((g) => [g.id, [g.options[0].id]]));
+  const [opts, setOpts] = useState<Record<string, string[]>>(initialOpts);
+  const [tried, setTried] = useState(false);
+  const built = applyChoices(product, opts);
+  const priced = built.extra ? { ...product, price: Math.round((product.price + built.extra) * 100) / 100 } : product;
+  const problem = groups.length ? choiceProblem(product, opts) : null;
+  const toggle = (g: ProductOptionGroup, id: string) =>
+    setOpts((prev) => {
+      const cur = prev[g.id] ?? [];
+      if (g.max === 1) return { ...prev, [g.id]: cur[0] === id && g.min === 0 ? [] : [id] };
+      if (cur.includes(id)) return { ...prev, [g.id]: cur.filter((x) => x !== id) };
+      if (cur.length >= g.max) return prev;
+      return { ...prev, [g.id]: [...cur, id] };
+    });
   const photos = product.photo_urls;
   const maxQty = product.stock_quantity ?? 99;
   // Zoom na foto: segue o mouse no computador; no celular, um toque amplia
@@ -61,6 +79,8 @@ export function ProductModal({
     setPhoto(0);
     setQty(line?.qty ?? 1);
     setNote(line?.note ?? "");
+    setOpts(initialOpts());
+    setTried(false);
     setZoom(null);
     setView("fotos");
   }
@@ -268,9 +288,12 @@ export function ProductModal({
                 product.price_on_request ? "text-2xl" : "text-3xl"
               }`}
             >
-              <PriceTag product={product} badge />
+              {groups.some((g) => g.options.some((o) => (o.price ?? 0) > 0)) && !built.extra && (
+                <span className="mr-1.5 align-middle text-sm font-normal text-[var(--muted)]">a partir de</span>
+              )}
+              <PriceTag product={priced} badge />
             </p>
-            {!product.price_on_request && <InstallmentsLine amount={unitPrice(product)} className="text-sm" />}
+            {!product.price_on_request && <InstallmentsLine amount={unitPrice(priced)} className="text-sm" />}
             {product.promo_excluded && promoActive && (
               <p className="text-xs text-[var(--muted)]">Este produto não participa das promoções da loja.</p>
             )}
@@ -302,6 +325,55 @@ export function ProductModal({
           )}
 
           <ProductionEta text={productionDays} variant="inline" />
+
+          {product.available && groups.length > 0 && (
+            <div className="space-y-4">
+              {groups.map((g, gi) => {
+                const cur = opts[g.id] ?? [];
+                const bad = tried && (cur.length < g.min || cur.length > g.max);
+                return (
+                  <fieldset key={g.id} className={`space-y-2 rounded-2xl border p-3 ${bad ? "border-red-400" : "border-[var(--line)]"}`}>
+                    <legend className="px-1 text-sm font-semibold">
+                      {gi + 1}. {g.title}
+                      <span className="ml-2 text-xs font-normal text-[var(--muted)]">
+                        {g.max === 1
+                          ? g.min === 0 ? "opcional" : "escolha 1"
+                          : g.min === 0
+                            ? `opcional · até ${g.max}`
+                            : g.min === g.max
+                              ? `escolha ${g.max}`
+                              : `escolha de ${g.min} a ${g.max}`}
+                        {g.max > 1 && ` · ${cur.length}/${g.max}`}
+                      </span>
+                    </legend>
+                    <div className="flex flex-wrap gap-2">
+                      {g.options.map((o) => {
+                        const on = cur.includes(o.id);
+                        const full = !on && g.max > 1 && cur.length >= g.max;
+                        return (
+                          <button
+                            key={o.id}
+                            type="button"
+                            onClick={() => toggle(g, o.id)}
+                            disabled={full}
+                            className={`rounded-full border px-3.5 py-2 text-sm transition ${
+                              on
+                                ? "border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-ink)]"
+                                : "border-[var(--line)] bg-[var(--bg)] hover:border-[var(--accent)] disabled:opacity-40"
+                            }`}
+                          >
+                            {on ? "✓ " : ""}
+                            {o.name}
+                            {(o.price ?? 0) > 0 && <span className="ml-1 opacity-80">+{formatBRL(o.price ?? 0)}</span>}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </fieldset>
+                );
+              })}
+            </div>
+          )}
 
           {product.available && (
             <div className="space-y-3">
@@ -337,13 +409,20 @@ export function ProductModal({
           )}
 
           <div className="mt-auto flex flex-col gap-2.5">
+            {product.available && tried && problem && (
+              <p className="text-center text-sm text-red-600">{problem}</p>
+            )}
             {product.available && (
               <button
-                onClick={() => onSave(qty, note.trim())}
+                onClick={() => {
+                  if (!groups.length) return onSave(qty, note.trim());
+                  setTried(true);
+                  if (!problem) onSave(qty, note.trim(), opts);
+                }}
                 className="fx-btn inline-flex h-12 items-center justify-center gap-2 rounded-full bg-[var(--accent)] px-6 text-sm font-semibold text-[var(--accent-ink)] shadow-lg transition hover:-translate-y-0.5 hover:shadow-xl active:translate-y-0"
               >
                 {line ? "Atualizar no pedido" : "Adicionar ao pedido"}
-                {product.price_on_request ? "" : ` · ${priceLabel(product, qty)}`}
+                {product.price_on_request ? "" : ` · ${priceLabel(priced, qty)}`}
               </button>
             )}
             <a

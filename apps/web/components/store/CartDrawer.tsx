@@ -142,9 +142,9 @@ export function CartDrawer({
         ) : (
           <>
             <div className="flex-1 space-y-4 overflow-y-auto px-6 py-5">
-              {lines.map(({ product, qty, note }, i) => (
+              {lines.map(({ product, qty, note, key, choices }, i) => (
                 <div
-                  key={product.id}
+                  key={key ?? product.id}
                   style={{ animationDelay: `${i * 40}ms` }}
                   className="animate-fade-up rounded-2xl border border-[var(--line)] bg-[var(--bg)] p-3"
                 >
@@ -168,12 +168,13 @@ export function CartDrawer({
                       <div className="flex items-start justify-between gap-2">
                         <div className="min-w-0">
                           <p className="break-words text-sm font-semibold leading-snug">{product.name}</p>
+                          {choices && <p className="mt-0.5 break-words text-xs leading-snug text-[var(--muted)]">{choices}</p>}
                           {product.size && (
                             <p className="break-words text-xs text-[var(--muted)]">{product.size}</p>
                           )}
                         </div>
                         <button
-                          onClick={() => onRemove(product.id)}
+                          onClick={() => onRemove(key ?? product.id)}
                           aria-label="Remover"
                           className="shrink-0 rounded-lg p-1.5 text-[var(--muted)] transition hover:bg-red-500/10 hover:text-red-500"
                         >
@@ -183,7 +184,7 @@ export function CartDrawer({
                       <div className="flex items-center justify-between">
                         <div className="flex items-center gap-1 rounded-full border border-[var(--line)] bg-[var(--surface)] p-0.5">
                           <button
-                            onClick={() => onQty(product.id, qty - 1)}
+                            onClick={() => onQty(key ?? product.id, qty - 1)}
                             aria-label="Diminuir"
                             className="flex h-7 w-7 items-center justify-center rounded-full transition hover:bg-[var(--accent-soft)]"
                           >
@@ -191,7 +192,7 @@ export function CartDrawer({
                           </button>
                           <span className="w-6 text-center text-sm font-semibold">{qty}</span>
                           <button
-                            onClick={() => onQty(product.id, qty + 1)}
+                            onClick={() => onQty(key ?? product.id, qty + 1)}
                             aria-label="Aumentar"
                             className="flex h-7 w-7 items-center justify-center rounded-full bg-[var(--accent)] text-[var(--accent-ink)]"
                           >
@@ -217,7 +218,7 @@ export function CartDrawer({
                   </div>
                   <input
                     value={note}
-                    onChange={(e) => onNote(product.id, e.target.value)}
+                    onChange={(e) => onNote(key ?? product.id, e.target.value)}
                     maxLength={300}
                     placeholder="Observação deste item (sabor, recheio, nome no topo…)"
                     className="mt-3 w-full rounded-xl border border-[var(--line)] bg-[var(--surface)] px-3 py-2 text-xs text-[var(--ink)] outline-none transition placeholder:text-[var(--muted)] focus:border-[var(--accent)]"
@@ -363,7 +364,7 @@ export function CartDrawer({
                   onCustomer={onCustomer}
                   methods={checkout.methods}
                   pickups={checkout.pickups}
-                  minDays={checkout.minDays}
+                  minDays={Math.max(checkout.minDays, ...lines.map((l) => l.product.lead_days ?? 0))}
                   onClose={() => setPaying(false)}
                   onDone={onClear}
                 />

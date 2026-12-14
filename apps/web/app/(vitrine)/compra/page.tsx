@@ -226,8 +226,11 @@ function Compra() {
 
               <ul className="space-y-1 border-t border-[var(--line)] pt-4 text-sm">
                 {order.lines.map((l) => (
-                  <li key={l.product_id} className="flex justify-between gap-3">
-                    <span>{l.qty}× {l.name}</span>
+                  <li key={`${l.product_id}-${l.choices_text ?? ""}`} className="flex justify-between gap-3">
+                    <span>
+                      {l.qty}× {l.name}
+                      {l.choices_text && <span className="block text-xs text-[var(--muted)]">{l.choices_text}</span>}
+                    </span>
                     <span>{formatBRL(l.qty * l.price)}</span>
                   </li>
                 ))}

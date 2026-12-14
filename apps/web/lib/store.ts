@@ -15,6 +15,10 @@ export type StoreHighlight = { title: string; text: string };
 // Um dia de Festival de Fatias: data (AAAA-MM-DD), local, horário e link do mapa.
 export type StoreFestival = { date: string; place: string; time?: string; note?: string; maps_url?: string };
 // Local fixo onde a loja costuma estar.
+// Montagem pelo cliente (kits, bolos sob encomenda).
+export type ProductOption = { id: string; name: string; price?: number; available?: boolean };
+export type ProductOptionGroup = { id: string; title: string; min: number; max: number; options: ProductOption[] };
+
 export type StoreLocation = {
   name: string;
   address?: string;
@@ -128,6 +132,10 @@ export type StoreSettings = {
   checkout_min_days?: number;
   // Só na loja pública: onde dá para retirar (calculado pelo servidor).
   pickup_options?: PickupOption[];
+  // Montagem por produto (kits) e regras de produção.
+  product_builders?: Record<string, ProductOptionGroup[]>;
+  product_lead_days?: Record<string, number>;
+  product_daily_limit?: Record<string, number>;
 };
 
 export type PickupOption = {
@@ -161,6 +169,9 @@ export type PublicProduct = {
   discount_percent?: number;
   // Fora das promoções (geral e por valor do pedido).
   promo_excluded?: boolean;
+  option_groups?: ProductOptionGroup[]; // montagem pelo cliente
+  lead_days?: number; // antecedência mínima para retirar
+  daily_limit?: number | null; // unidades por dia de retirada
 };
 
 export type PublicStore = {
@@ -185,7 +196,41 @@ export type PublicStore = {
   products: PublicProduct[];
 };
 
-export type CartLine = { id: string; qty: number; note: string };
+// opts: escolhas da montagem (etapa → opções). Mesmo produto com escolhas
+// diferentes vira linhas separadas no carrinho.
+export type CartLine = { id: string; qty: number; note: string; opts?: Record<string, string[]> };
+
+export function lineKey(l: { id: string; opts?: Record<string, string[]> }): string {
+  const o = l.opts ?? {};
+  const parts = Object.keys(o)
+    .sort()
+    .filter((k) => o[k]?.length)
+    .map((k) => `${k}=${[...o[k]].sort().join(",")}`);
+  return parts.length ? `${l.id}|${parts.join(";")}` : l.id;
+}
+
+// Acréscimo no preço e resumo das escolhas ("Tamanho: 20 pessoas · …").
+export function applyChoices(product: PublicProduct, opts?: Record<string, string[]>): { extra: number; text: string } {
+  let extra = 0;
+  const parts: string[] = [];
+  for (const g of product.option_groups ?? []) {
+    const picked = (opts?.[g.id] ?? []).map((id) => g.options.find((o) => o.id === id)).filter(Boolean) as ProductOption[];
+    if (!picked.length) continue;
+    extra += picked.reduce((sum, o) => sum + (o.price ?? 0), 0);
+    parts.push(`${g.title}: ${picked.map((o) => o.name).join(", ")}`);
+  }
+  return { extra: Math.round(extra * 100) / 100, text: parts.join(" · ") };
+}
+
+// Primeira etapa ainda sem a quantidade certa de escolhas (null = tudo certo).
+export function choiceProblem(product: PublicProduct, opts?: Record<string, string[]>): string | null {
+  for (const g of product.option_groups ?? []) {
+    const n = (opts?.[g.id] ?? []).length;
+    if (n < g.min || n > g.max)
+      return g.min === g.max ? `Escolha ${g.min} em “${g.title}”` : `Escolha de ${g.min} a ${g.max} em “${g.title}”`;
+  }
+  return null;
+}
 
 // Loja mostrada na página inicial do site. É o endereço gerado no cadastro a
 // partir do nome "Winner Cakes"; se for outro, defina NEXT_PUBLIC_STORE_SLUG.
@@ -374,7 +419,15 @@ export function instagramEmbedUrl(link: string): string | null {
   return `https://www.instagram.com/${kind}/${m[2]}/embed`;
 }
 
-export type OrderLine = { product: PublicProduct; qty: number; note: string };
+// product.price já inclui o acréscimo das escolhas; `choices` é o resumo.
+export type OrderLine = {
+  product: PublicProduct;
+  qty: number;
+  note: string;
+  key?: string;
+  opts?: Record<string, string[]>;
+  choices?: string;
+};
 
 export const PRICE_ON_REQUEST_LABEL = "Preço a consultar";
 
@@ -556,7 +609,7 @@ export function buildOrderMessage(
   const items = lines
     .map((l, i) => {
       const size = l.product.size ? ` (${l.product.size})` : "";
-      const note = l.note ? `\n   Obs: ${l.note}` : "";
+      const note = (l.choices ? `\n   ${l.choices}` : "") + (l.note ? `\n   Obs: ${l.note}` : "");
       let price: string;
       if (l.product.price_on_request) price = `${l.qty} × preço a consultar`;
       else if (itemDiscounts(l) && hasDiscount(l.product))

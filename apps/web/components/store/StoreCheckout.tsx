@@ -92,7 +92,7 @@ export function StoreCheckout({
         name: customer.name.trim(),
         phone: customer.phone ?? "",
         birth_date: customer.birth || null,
-        lines: lines.map((l) => ({ product_id: l.product.id, qty: l.qty })),
+        lines: lines.map((l) => ({ product_id: l.product.id, qty: l.qty, choices: l.opts ?? {} })),
         payment,
         pickup: option.label,
         pickup_date: option.date || day,
@@ -131,8 +131,11 @@ export function StoreCheckout({
         </div>
         <ul className="space-y-1 text-sm">
           {lines.map((l) => (
-            <li key={l.product.id} className="flex justify-between gap-3">
-              <span>{l.qty}× {l.product.name}</span>
+            <li key={l.key ?? l.product.id} className="flex justify-between gap-3">
+              <span>
+                {l.qty}× {l.product.name}
+                {l.choices && <span className="block text-xs text-[var(--muted)]">{l.choices}</span>}
+              </span>
             </li>
           ))}
           <li className="flex justify-between border-t border-[var(--line)] pt-2 font-semibold">

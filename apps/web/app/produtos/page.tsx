@@ -6,9 +6,10 @@ import { useAuth } from "@/lib/auth-context";
 import { apiFetch, ApiError, uploadImage } from "@/lib/api-client";
 import { formatCurrency } from "@/lib/format";
 import type { CostProfile, Machine, Material, Product, ProductCost, ProductCostItem, Quote } from "@/lib/types";
-import type { StoreAdminResponse, StoreCategory, StoreSettings } from "@/lib/store";
+import type { ProductOptionGroup, StoreAdminResponse, StoreCategory, StoreSettings } from "@/lib/store";
 import { refreshPublicStoreCache } from "@/lib/store";
 import { AppShell } from "@/components/AppShell";
+import { BuilderEditor } from "@/components/BuilderEditor";
 import { clearDraft, readDraft, writeDraft } from "@/lib/drafts";
 import { SearchInput } from "@/components/SearchInput";
 import { matchesSearch, normalizeSearch } from "@/lib/search";
@@ -109,6 +110,10 @@ export default function ProdutosPage() {
   const [formModelUrl, setFormModelUrl] = useState("");
   // Desconto (% OFF) deste produto na loja.
   const [formDiscount, setFormDiscount] = useState("");
+  // Montagem pelo cliente (kits) + antecedência e limite por dia.
+  const [formBuilder, setFormBuilder] = useState<ProductOptionGroup[]>([]);
+  const [formLeadDays, setFormLeadDays] = useState("");
+  const [formDailyLimit, setFormDailyLimit] = useState("");
   // Fora das promoções (Black Friday / desconto por valor do pedido).
   const [formPromoExcluded, setFormPromoExcluded] = useState(false);
   const [formVisible, setFormVisible] = useState(true);
@@ -446,6 +451,9 @@ export default function ProdutosPage() {
     setFormPriceOnRequest(false);
     setFormModelUrl("");
     setFormDiscount("");
+    setFormBuilder([]);
+    setFormLeadDays("");
+    setFormDailyLimit("");
     setFormPromoExcluded(false);
     setFormVisible(true);
     setMode("completo");
@@ -516,6 +524,9 @@ export default function ProdutosPage() {
     setFormPriceOnRequest(storeSettings?.price_on_request_product_ids?.includes(product.id) ?? false);
     setFormModelUrl(storeSettings?.model_urls?.[product.id] ?? "");
     setFormDiscount(String(storeSettings?.product_discounts?.[product.id] ?? ""));
+    setFormBuilder(storeSettings?.product_builders?.[product.id] ?? []);
+    setFormLeadDays(String(storeSettings?.product_lead_days?.[product.id] ?? ""));
+    setFormDailyLimit(String(storeSettings?.product_daily_limit?.[product.id] ?? ""));
     setFormPromoExcluded(storeSettings?.promo_excluded_ids?.includes(product.id) ?? false);
     setFormVisible(!(storeSettings?.hidden_product_ids ?? []).includes(product.id));
     setMode(product.manual_price != null ? "simples" : "completo");
@@ -589,6 +600,30 @@ export default function ProdutosPage() {
             else delete nextDiscounts[pid];
             patch.product_discounts = nextDiscounts;
           }
+          // Montagem: só etapas com nome e opções com nome.
+          const groups = formBuilder
+            .map((g) => ({
+              ...g,
+              title: g.title.trim(),
+              options: g.options.filter((o) => o.name.trim()).map((o) => ({ ...o, name: o.name.trim() })),
+            }))
+            .filter((g) => g.title && g.options.length)
+            .map((g) => ({ ...g, max: Math.max(1, g.max), min: Math.min(g.min, g.max) }));
+          const builders = { ...(cur.product_builders ?? {}) };
+          if (groups.length) builders[pid] = groups;
+          else delete builders[pid];
+          if (JSON.stringify(builders) !== JSON.stringify(cur.product_builders ?? {})) patch.product_builders = builders;
+          const setInt = (map: Record<string, number> | undefined, raw: string) => {
+            const n = Math.max(0, Math.min(365, Math.floor(Number(raw) || 0)));
+            const next = { ...(map ?? {}) };
+            if (n > 0) next[pid] = n;
+            else delete next[pid];
+            return JSON.stringify(next) === JSON.stringify(map ?? {}) ? null : next;
+          };
+          const lead = setInt(cur.product_lead_days, formLeadDays);
+          if (lead) patch.product_lead_days = lead;
+          const limit = setInt(cur.product_daily_limit, formDailyLimit);
+          if (limit) patch.product_daily_limit = limit;
           const excludedNow = cur.promo_excluded_ids ?? [];
           if (excludedNow.includes(pid) !== formPromoExcluded) {
             patch.promo_excluded_ids = formPromoExcluded
@@ -1112,6 +1147,18 @@ export default function ProdutosPage() {
                   </span>
                 </span>
               </label>
+            )}
+
+            {storeSettings && (
+              <BuilderEditor
+                groups={formBuilder}
+                onChange={setFormBuilder}
+                flavors={storeSettings.flavors ?? []}
+                leadDays={formLeadDays}
+                onLeadDays={setFormLeadDays}
+                dailyLimit={formDailyLimit}
+                onDailyLimit={setFormDailyLimit}
+              />
             )}
 
             {storeSettings && (

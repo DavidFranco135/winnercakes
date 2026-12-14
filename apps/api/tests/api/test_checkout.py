@@ -154,3 +154,56 @@ def test_limited_stock_takes_and_returns(client: TestClient, shop, monkeypatch):
     assert stock() == 0
     client.post(f"/api/v1/public/stores/{slug}/checkout/{o['token']}/cancel")
     assert stock() == 1
+
+
+def test_builder_kit_prices_choices_lead_and_daily_limit(client: TestClient, shop, monkeypatch):
+    monkeypatch.setattr(checkout, "_check_rate", lambda key: None)
+    slug, base, headers = shop["slug"], shop["base"], shop["headers"]
+    kit = client.post(f"{base}/products", json={"name": "Kit Festa", "manual_price": 100, "materials": []}, headers=headers).json()
+    settings = client.get(f"{base}/store", headers=headers).json()["settings"]
+    settings["product_builders"] = {kit["id"]: [
+        {"id": "tam", "title": "Tamanho", "min": 1, "max": 1, "options": [
+            {"id": "p10", "name": "10 pessoas", "price": 0},
+            {"id": "p20", "name": "20 pessoas", "price": 80},
+        ]},
+        {"id": "doce", "title": "Docinhos", "min": 1, "max": 2, "options": [
+            {"id": "brig", "name": "Brigadeiro"}, {"id": "ninho", "name": "Ninho"},
+            {"id": "beij", "name": "Beijinho", "available": False},
+        ]},
+        {"id": "extra", "title": "Adicionais", "min": 0, "max": 3, "options": [
+            {"id": "topo", "name": "Topo personalizado", "price": 25},
+        ]},
+    ]}
+    settings["product_lead_days"] = {kit["id"]: 3}
+    settings["product_daily_limit"] = {kit["id"]: 2}
+    assert client.put(f"{base}/store", json=settings, headers=headers).status_code == 200
+    from src.application.store import use_cases as store_uc
+
+    store_uc._public_cache.clear()
+    pub = next(p for p in client.get(f"/api/v1/public/stores/{slug}").json()["products"] if p["id"] == kit["id"])
+    assert [o["id"] for o in pub["option_groups"][1]["options"]] == ["brig", "ninho"]  # esgotado some
+    assert pub["lead_days"] == 3 and pub["daily_limit"] == 2
+
+    ok = {"tam": ["p20"], "doce": ["brig", "ninho"], "extra": ["topo"]}
+    line = lambda ch, q=1: [{"product_id": kit["id"], "qty": q, "choices": ch}]  # noqa: E731
+    # Antecedência do kit: 3 dias (05/12 → a partir de 08/12).
+    r = _buy(client, slug, kit["id"], lines=line(ok), pickup_date="2026-12-07")
+    assert r.status_code == 409 and "08/12/2026" in r.json()["detail"]
+    # Escolhas inválidas.
+    assert _buy(client, slug, kit["id"], lines=line({"tam": ["p20"]}), pickup_date="2026-12-08").status_code == 409
+    assert _buy(client, slug, kit["id"], lines=line({**ok, "doce": ["beij"]}), pickup_date="2026-12-08").status_code == 409
+
+    r = _buy(client, slug, kit["id"], lines=line(ok), pickup_date="2026-12-08")
+    assert r.status_code == 200, r.text
+    o = r.json()
+    assert o["total"] == 205 and "Docinhos: Brigadeiro, Ninho" in o["lines"][0]["choices_text"]
+    orders = client.get(f"{base}/orders", headers=headers).json()
+    assert "Tamanho: 20 pessoas" in orders[0]["notes"]
+
+    # Limite de 2 kits por dia de retirada.
+    r = _buy(client, slug, kit["id"], lines=line(ok, 2), pickup_date="2026-12-08", phone="21900001111")
+    assert r.status_code == 409 and "mais 1" in r.json()["detail"]
+    assert _buy(client, slug, kit["id"], lines=line(ok), pickup_date="2026-12-08", phone="21900001111").status_code == 200
+    r = _buy(client, slug, kit["id"], lines=line(ok), pickup_date="2026-12-08", phone="21900002222")
+    assert r.status_code == 409 and "não há mais vagas" in r.json()["detail"]
+    assert _buy(client, slug, kit["id"], lines=line(ok), pickup_date="2026-12-10", phone="21900002222").status_code == 200
