@@ -227,3 +227,50 @@ def test_builder_kit_prices_choices_lead_and_daily_limit(client: TestClient, sho
     r = _buy(client, slug, kit["id"], lines=line(ok), pickup_date="2026-12-08", phone="21900002222")
     assert r.status_code == 409 and "não há mais vagas" in r.json()["detail"]
     assert _buy(client, slug, kit["id"], lines=line(ok), pickup_date="2026-12-10", phone="21900002222").status_code == 200
+
+
+def test_live_panel_and_customer_progress(client: TestClient, shop):
+    slug, base, headers = shop["slug"], shop["base"], shop["headers"]
+    o = _buy(client, slug, shop["cake"]["id"]).json()
+    live = lambda: client.get(f"{base}/checkout/live", headers=headers).json()  # noqa: E731
+    pub = lambda: client.get(f"/api/v1/public/stores/{slug}/checkout/{o['token']}").json()  # noqa: E731
+
+    rows = live()
+    assert len(rows) == 1 and rows[0]["code"] == "L-1" and rows[0]["stage"] == "recebido"
+    assert rows[0]["paid"] is False and rows[0]["phone"] and rows[0]["lines"][0]["qty"] == 2
+    assert pub()["progress"] == "recebido"
+    oid = rows[0]["order_id"]
+
+    def move(st):
+        r = client.patch(f"{base}/orders/{oid}", json={"status": st}, headers=headers)
+        assert r.status_code == 200, r.text
+
+    move("production")
+    assert live()[0]["stage"] == "producao" and pub()["progress"] == "producao"
+    move("packaging")
+    assert live()[0]["stage"] == "pronto" and pub()["progress"] == "pronto"
+    # Pagou na retirada: a página da cliente passa a mostrar pago.
+    move("paid")
+    assert live()[0]["paid"] is True and pub()["status"] == "pago"
+    move("delivered")
+    assert live()[0]["stage"] == "retirado" and pub()["progress"] == "retirado"
+    # Excluído some do painel e a cliente vê cancelado.
+    assert client.delete(f"{base}/orders/{oid}", headers=headers).status_code == 204
+    assert live() == [] and pub()["progress"] == "cancelado"
+
+
+def test_live_panel_backfills_old_orders(client: TestClient, shop):
+    from src.infrastructure.repositories import FestivalLiveRepository  # noqa: F401
+    slug, base, headers = shop["slug"], shop["base"], shop["headers"]
+    _buy(client, slug, shop["cake"]["id"])
+    # Simula pedido de antes do painel existir: apaga o índice.
+    from src.interfaces.http.dependencies import get_db
+    from src.main import app  # noqa: F401
+
+    gen = client.app.dependency_overrides.get(get_db, get_db)()
+    db = next(gen)
+    org_id = client.get("/api/v1/organizations", headers=headers).json()[0]["id"]
+    from uuid import UUID
+    FestivalLiveRepository(db).update(UUID(org_id), "LIDX", lambda cur: ({}, None))
+    rows = client.get(f"{base}/checkout/live", headers=headers).json()
+    assert len(rows) == 1 and rows[0]["stage"] == "recebido"

@@ -28,6 +28,30 @@ export type WebOrder = {
   checkout_url: string;
   test_mode: boolean;
   whatsapp: string;
+  /** Andamento depois de entrar em Pedidos. */
+  progress?: Progress | null;
+};
+
+export type Progress = "recebido" | "producao" | "pronto" | "retirado" | "cancelado";
+
+/** Pedido do site no painel ao vivo do gestor. */
+export type LiveSiteOrder = {
+  order_id: string;
+  status: string;
+  stage: Progress;
+  code: string;
+  token: string;
+  name: string;
+  phone: string;
+  lines: { product_id: string; name: string; qty: number; price: number; choices_text?: string }[];
+  total: number;
+  payment: CheckoutMethod;
+  paid: boolean;
+  pickup: string;
+  pickup_date: string;
+  pickup_hours?: string;
+  notes?: string;
+  created_at: string;
 };
 
 const path = (slug: string) => `/api/v1/public/stores/${encodeURIComponent(slug)}/checkout`;

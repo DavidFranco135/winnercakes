@@ -7,7 +7,7 @@ import { Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import QRCode from "qrcode";
 import { ApiError } from "@/lib/api-client";
-import { brDate, cancelWebOrder, getWebOrder, saveWebOrder, type WebOrder } from "@/lib/checkout";
+import { brDate, cancelWebOrder, getWebOrder, saveWebOrder, type Progress, type WebOrder } from "@/lib/checkout";
 import { formatBRL, themeVars, whatsappLink } from "@/lib/store";
 import { playChime, unlockChime } from "@/lib/chime";
 
@@ -40,6 +40,56 @@ function Countdown({ until }: { until: string }) {
   );
 }
 
+const STEPS: { key: Progress; label: string; icon: string }[] = [
+  { key: "recebido", label: "Recebido", icon: "📝" },
+  { key: "producao", label: "Em produção", icon: "👩‍🍳" },
+  { key: "pronto", label: "Pronto para retirar", icon: "🎂" },
+  { key: "retirado", label: "Retirado", icon: "🛍️" },
+];
+
+const STEP_TEXT: Record<Progress, string> = {
+  recebido: "Recebemos seu pedido! Logo ele entra em produção.",
+  producao: "Seu pedido está sendo preparado com carinho.",
+  pronto: "Seu pedido está pronto! Pode vir retirar.",
+  retirado: "Pedido retirado. Obrigada e bom apetite! 💛",
+  cancelado: "Este pedido foi cancelado. Qualquer dúvida, fale com a loja no WhatsApp.",
+};
+
+function Tracker({ progress }: { progress: Progress }) {
+  if (progress === "cancelado") {
+    return <p className="rounded-2xl bg-neutral-100 p-4 text-center text-sm text-neutral-700">{STEP_TEXT.cancelado}</p>;
+  }
+  const at = STEPS.findIndex((s) => s.key === progress);
+  return (
+    <div className="space-y-3">
+      <ol className="flex items-start justify-between gap-1">
+        {STEPS.map((s, i) => {
+          const done = i <= at;
+          return (
+            <li key={s.key} className="relative flex flex-1 flex-col items-center text-center">
+              {i > 0 && (
+                <span
+                  aria-hidden
+                  className={`absolute right-1/2 top-5 h-1 w-full -translate-y-1/2 rounded ${i <= at ? "bg-emerald-500" : "bg-[var(--line)]"}`}
+                />
+              )}
+              <span
+                className={`relative z-10 flex h-10 w-10 items-center justify-center rounded-full text-lg ${
+                  done ? "bg-emerald-500 text-white shadow" : "bg-[var(--bg)] opacity-60 ring-1 ring-[var(--line)]"
+                } ${i === at && progress !== "retirado" ? "ring-4 ring-emerald-200" : ""}`}
+              >
+                {s.icon}
+              </span>
+              <span className={`mt-1.5 text-[11px] leading-tight ${i === at ? "font-semibold" : "text-[var(--muted)]"}`}>{s.label}</span>
+            </li>
+          );
+        })}
+      </ol>
+      <p className={`text-center text-sm ${progress === "pronto" ? "font-bold text-emerald-700" : ""}`}>{STEP_TEXT[progress]}</p>
+    </div>
+  );
+}
+
 function Compra() {
   const params = useSearchParams();
   const slug = params.get("s") ?? "";
@@ -56,8 +106,10 @@ function Compra() {
       setOrder(o);
       setError(null);
       saveWebOrder(slug, token, o.code);
+      return o;
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Sem conexão. Tentando de novo…");
+      return null;
     }
   }, [slug, token]);
 
@@ -65,8 +117,10 @@ function Compra() {
     let alive = true;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const tick = async () => {
-      await load();
-      if (alive) timer = setTimeout(tick, 4000);
+      const o = await load();
+      // Esperando pagamento: confere a cada 4 s. Depois, só o andamento (a cada 30 s).
+      const done = o && (o.progress === "retirado" || o.progress === "cancelado" || o.status === "cancelado" || o.status === "expirado");
+      if (alive && !done) timer = setTimeout(tick, !o || o.status === "aguardando" ? 4000 : 30000);
     };
     tick();
     return () => {
@@ -78,8 +132,10 @@ function Compra() {
   const last = useRef<string | null>(null);
   useEffect(() => {
     if (!order) return;
-    if (last.current === "aguardando" && order.status === "pago") playChime();
-    last.current = order.status;
+    const key = `${order.status}/${order.progress ?? ""}`;
+    if (last.current?.startsWith("aguardando") && order.status === "pago") playChime();
+    else if (last.current && !last.current.endsWith("/pronto") && order.progress === "pronto") playChime();
+    last.current = key;
   }, [order]);
   useEffect(() => {
     const on = () => unlockChime();
@@ -135,7 +191,9 @@ function Compra() {
           <div className="overflow-hidden rounded-[28px] border border-[var(--line)] bg-[var(--surface)] shadow-xl">
             <div
               className={`px-6 py-5 text-center ${
-                order.status === "pago"
+                order.progress === "cancelado"
+                  ? "bg-neutral-200 text-neutral-700"
+                  : order.status === "pago"
                   ? "bg-emerald-600 text-white"
                   : order.status === "a_pagar"
                     ? "bg-amber-500 text-white"
@@ -155,6 +213,9 @@ function Compra() {
             </p>
 
             <div className="space-y-5 p-6">
+              {order.progress && (order.status === "pago" || order.status === "a_pagar" || order.progress === "cancelado") && (
+                <Tracker progress={order.progress} />
+              )}
               {order.status === "aguardando" && order.test_mode && (
                 <p className="rounded-xl bg-amber-100 p-3 text-xs text-amber-900">MODO TESTE: nenhum dinheiro é cobrado.</p>
               )}
@@ -195,17 +256,17 @@ function Compra() {
                   Cancelar pedido
                 </button>
               )}
-              {order.status === "pago" && (
+              {order.status === "pago" && order.progress !== "retirado" && order.progress !== "cancelado" && (
                 <p className="text-center text-lg font-bold text-emerald-700">
                   ✓ Pago! Na retirada, diga o código <span className="whitespace-nowrap">{order.code}</span>.
                 </p>
               )}
-              {order.status === "a_pagar" && (
+              {order.status === "a_pagar" && order.progress !== "retirado" && order.progress !== "cancelado" && (
                 <p className="text-center text-lg font-bold text-amber-700">
                   ✓ Pedido feito! Pague {formatBRL(order.total)} na retirada e diga o código {order.code}.
                 </p>
               )}
-              {(order.status === "pago" || order.status === "a_pagar") && notice && order.whatsapp && (
+              {(order.status === "pago" || order.status === "a_pagar") && order.progress !== "retirado" && notice && order.whatsapp && (
                 <a
                   href={notice}
                   target="_blank"

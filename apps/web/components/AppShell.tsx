@@ -70,6 +70,15 @@ function IconChat({ className }: { className?: string }) {
   );
 }
 
+function IconBell({ className }: { className?: string }) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" className={className}>
+      <path d="M6 16V11a6 6 0 1 1 12 0v5l1.5 2h-15z" strokeLinejoin="round" />
+      <path d="M10 20.5a2 2 0 0 0 4 0" strokeLinecap="round" />
+    </svg>
+  );
+}
+
 function IconCpu({ className }: { className?: string }) {
   return (
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" className={className}>
@@ -142,6 +151,7 @@ const NAV_ITEMS: NavItem[] = [
   { href: "/catalogo", label: "Cardápio", icon: IconGrid },
   { href: "/loja-admin", label: "Minha Loja", icon: IconStore },
   { href: "/festival", label: "Festival ao vivo", icon: IconCake },
+  { href: "/pedidos-ao-vivo", label: "Pedidos ao vivo", icon: IconBell },
   { href: "/pedidos", label: "Pedidos", icon: IconClipboard },
   { href: "/clientes", label: "Clientes", icon: IconUsers },
   { href: "/mensagens", label: "Mensagens", icon: IconChat },

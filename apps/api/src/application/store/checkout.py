@@ -45,7 +45,9 @@ from src.interfaces.http.v1.schemas import (
     StoreCheckoutCreate,
     StoreCheckoutLine,
     StoreWebOrder,
+    LiveSiteOrder,
 )
+from src.infrastructure.repositories import OrderRepository
 
 HOLD_MINUTES = {"pix": 30, "cartao": 40}
 _PAY_LABEL = {"pix": "Pix", "cartao": "Cartão", "local": "Na retirada"}
@@ -115,6 +117,74 @@ def pickup_options(settings, today: str) -> list[PickupOption]:
             label = f"{place} – {address[place]}" if address.get(place) else place
             options.append(PickupOption(label=f"{label} ({_br(f.date)})", date=f.date))
     return options
+
+
+_IDX = "LIDX"  # índice: pedido em Pedidos → dia do pedido do site + status atual
+_CLOSED = {"delivered", "completed", "cancelled", "deleted"}
+
+
+def stage(status: str) -> str:
+    """Status de Pedidos → etapa que a cliente vê."""
+    if status in ("cancelled", "deleted"):
+        return "cancelado"
+    if status in ("delivered", "completed"):
+        return "retirado"
+    if status == "packaging":
+        return "pronto"
+    if status in ("production", "firing", "finishing"):
+        return "producao"
+    return "recebido"
+
+
+def _index_put(db: Session, org_id: UUID, gestor_id: str, *, day: str | None = None, status: str | None = None) -> None:
+    def fn(current: dict | None):
+        doc = dict(current or {})
+        m = dict(doc.get("m", {}))
+        e = dict(m.get(gestor_id, {}))
+        if day:
+            e["d"] = day
+        if status:
+            e["s"] = status
+        e["t"] = datetime.now(UTC).isoformat()
+        m[gestor_id] = e
+        if len(m) > 3000:  # guarda os mais recentes
+            keep = sorted(m.items(), key=lambda kv: kv[1].get("t", ""), reverse=True)[:2500]
+            m = dict(keep)
+        doc["m"] = m
+        return doc, None
+
+    FestivalLiveRepository(db).update(org_id, _IDX, fn)
+
+
+def _index(db: Session, org_id: UUID) -> dict:
+    """Lê o índice; na primeira vez, preenche com os pedidos do site das últimas semanas."""
+    doc = FestivalLiveRepository(db).get(org_id, _IDX) or {}
+    if doc.get("v") == 1:
+        return dict(doc.get("m", {}))
+    found: dict[str, dict] = {}
+    today = date.fromisoformat(today_brt())
+    repo = OrderRepository(db)
+    for back in range(0, 30):
+        day = (today - timedelta(days=back)).isoformat()
+        for o in _load(db, org_id, day):
+            if not o.order_id:
+                continue
+            try:
+                g = repo.get(org_id, UUID(o.order_id))
+            except ValueError:
+                g = None
+            found[o.order_id] = {"d": day, "s": g.status if g is not None else "deleted", "t": o.created_at}
+
+    def fn(current: dict | None):
+        d = dict(current or {})
+        m = dict(d.get("m", {}))
+        for k, v in found.items():
+            m.setdefault(k, v)
+        d["m"] = m
+        d["v"] = 1
+        return d, m
+
+    return FestivalLiveRepository(db).update(org_id, _IDX, fn)
 
 
 def _view(o: StoreWebOrder, whatsapp: str) -> PublicStoreWebOrder:
@@ -239,6 +309,7 @@ def _create_gestor_order(db: Session, org_id: UUID, o: StoreWebOrder) -> str:
         fresh = get_order(db, organization_id=org_id, order_id=order_id)
         _set_status_manually(db, fresh, new_status="paid", triggered_by=None)
         db.commit()
+    _index_put(db, org_id, str(order_id), day=_day_from_token(o.token), status="paid" if o.status == "pago" else "order")
     return str(order_id)
 
 
@@ -598,7 +669,14 @@ def get_public(db: Session, *, slug: str, token: str) -> PublicStoreWebOrder:
     org, org_id = _org_for_slug(db, slug)
     day, o = _find(db, org_id, token)
     o = _sync(db, org_id, day, o)
-    return _view(o, _load_settings(org.settings).whatsapp)
+    view = _view(o, _load_settings(org.settings).whatsapp)
+    if o.order_id:
+        try:
+            g = OrderRepository(db).get(org_id, UUID(o.order_id))
+        except ValueError:
+            g = None
+        view.progress = stage(g.status if g is not None else "deleted")
+    return view
 
 
 def cancel_public(db: Session, *, slug: str, token: str) -> PublicStoreWebOrder:
@@ -629,63 +707,114 @@ def cancel_public(db: Session, *, slug: str, token: str) -> PublicStoreWebOrder:
     return _view(o, _load_settings(org.settings).whatsapp)
 
 
-def on_gestor_status(
-    db: Session, *, organization_id: UUID, order_id: UUID, created_at, old_status: str, new_status: str
-) -> None:
-    """Pedido do site cancelado em Pedidos → devolve o estoque e a vaga do dia;
-    reaberto depois de cancelado → desconta de novo."""
-    cancelling = new_status == "cancelled" and old_status != "cancelled"
-    reopening = old_status == "cancelled" and new_status != "cancelled"
-    if not (cancelling or reopening):
-        return
+def _find_by_gestor(db: Session, org_id: UUID, gestor_id: str, created_at) -> tuple[str, StoreWebOrder] | None:
+    idx = (FestivalLiveRepository(db).get(org_id, _IDX) or {}).get("m", {})
+    days: list[str] = []
+    if gestor_id in idx and idx[gestor_id].get("d"):
+        days.append(idx[gestor_id]["d"])
     try:
         start = created_at.date() if isinstance(created_at, datetime) else date.fromisoformat(str(created_at)[:10])
     except (TypeError, ValueError):
         start = date.fromisoformat(today_brt())
-    target = str(order_id)
-    # O pedido em Pedidos nasce no dia do pedido do site ou até 2 dias depois (pagamento).
     today = date.fromisoformat(today_brt())
-    days: list[str] = []
+    # O pedido em Pedidos nasce no dia do pedido do site ou até 2 dias depois (pagamento).
     for base in (start, today):
         for back in (0, 1, 2, -1):
             d = (base - timedelta(days=back)).isoformat()
             if d not in days:
                 days.append(d)
     for day in days:
-        if not any(o.order_id == target for o in _load(db, organization_id, day)):
-            continue
-        box: dict = {}
+        for o in _load(db, org_id, day):
+            if o.order_id == gestor_id:
+                return day, o
+    return None
 
-        def ch(doc: dict) -> None:
-            for x in doc["orders"]:
-                if x.order_id != target:
-                    continue
-                box["pickup_date"] = x.pickup_date
-                if cancelling and x.stock_taken | x.limit_taken:
-                    box["free"] = dict(x.stock_taken)
-                    box["free_slots"] = dict(x.limit_taken)
-                    x.stock_returned = dict(x.stock_taken)
-                    x.stock_taken = {}
-                    x.limit_taken = {}
-                elif reopening and x.stock_returned:
-                    box["retake"] = dict(x.stock_returned)
-                    x.stock_taken = dict(x.stock_returned)
-                    x.stock_returned = {}
 
-        _mutate(db, organization_id, day, ch)
-        if box.get("free"):
-            _release_stock(db, organization_id, box["free"])
-        if box.get("free_slots"):
-            _release_slots(db, organization_id, box["pickup_date"], box["free_slots"])
-        if box.get("retake"):
-            repo = ProductRepository(db)
-            for pid, qty in box["retake"].items():
-                product = repo.get(organization_id, UUID(pid))
-                if product is not None and product.stock_quantity is not None:
-                    product.stock_quantity = max(0, product.stock_quantity - qty)
-            db.commit()
-            _clear_public(db, organization_id)
+def on_gestor_status(
+    db: Session, *, organization_id: UUID, order_id: UUID, created_at, old_status: str, new_status: str
+) -> None:
+    """Pedido do site mudou de status em Pedidos (ou foi excluído):
+    - atualiza o índice do painel ao vivo e o que a cliente vê;
+    - cancelado → devolve o estoque e a vaga do dia; reaberto → desconta de novo;
+    - marcado como pago → a página da cliente passa a mostrar "pago"."""
+    target = str(order_id)
+    hit = _find_by_gestor(db, organization_id, target, created_at)
+    if hit is None:
         return
+    day, _ = hit
+    _index_put(db, organization_id, target, day=day, status=new_status)
+    cancelling = new_status in ("cancelled", "deleted") and old_status not in ("cancelled", "deleted")
+    reopening = old_status == "cancelled" and new_status not in ("cancelled", "deleted")
+    box: dict = {}
+
+    def ch(doc: dict) -> None:
+        for x in doc["orders"]:
+            if x.order_id != target:
+                continue
+            box["pickup_date"] = x.pickup_date
+            if cancelling and (x.stock_taken or x.limit_taken):
+                box["free"] = dict(x.stock_taken)
+                box["free_slots"] = dict(x.limit_taken)
+                x.stock_returned = dict(x.stock_taken)
+                x.stock_taken = {}
+                x.limit_taken = {}
+            elif reopening and x.stock_returned:
+                box["retake"] = dict(x.stock_returned)
+                x.stock_taken = dict(x.stock_returned)
+                x.stock_returned = {}
+            if new_status == "paid" and x.status == "a_pagar":
+                x.status = "pago"
+                x.paid_at = datetime.now(UTC).isoformat()
+
+    _mutate(db, organization_id, day, ch)
+    if box.get("free"):
+        _release_stock(db, organization_id, box["free"])
+    if box.get("free_slots"):
+        _release_slots(db, organization_id, box["pickup_date"], box["free_slots"])
+    if box.get("retake"):
+        repo = ProductRepository(db)
+        for pid, qty in box["retake"].items():
+            product = repo.get(organization_id, UUID(pid))
+            if product is not None and product.stock_quantity is not None:
+                product.stock_quantity = max(0, product.stock_quantity - qty)
+        db.commit()
+        _clear_public(db, organization_id)
+
+
+def live_orders(db: Session, *, organization_id: UUID) -> list[LiveSiteOrder]:
+    """Painel ao vivo: pedidos do site em andamento + os fechados nas últimas 12h."""
+    try:
+        sync_recent(db, organization_id=organization_id)
+    except Exception:  # noqa: BLE001 — sem Mercado Pago o painel continua funcionando
+        pass
+    idx = _index(db, organization_id)
+    recent = (datetime.now(UTC) - timedelta(hours=12)).isoformat()
+    wanted = {
+        gid: e for gid, e in idx.items()
+        if e.get("s") != "deleted" and (e.get("s") not in _CLOSED or e.get("t", "") >= recent)
+    }
+    docs: dict[str, list[StoreWebOrder]] = {}
+    out: list[LiveSiteOrder] = []
+    for gid, e in wanted.items():
+        day = e.get("d")
+        if not day:
+            continue
+        if day not in docs:
+            docs[day] = _load(db, organization_id, day)
+        o = next((x for x in docs[day] if x.order_id == gid), None)
+        if o is None:
+            continue
+        st = e.get("s", "order")
+        out.append(
+            LiveSiteOrder(
+                order_id=gid, status=st, stage=stage(st), code=o.code, token=o.token, name=o.name,
+                phone=o.phone, lines=o.lines, total=o.total, payment=o.payment, paid=o.status == "pago",
+                pickup=o.pickup, pickup_date=o.pickup_date, pickup_hours=o.pickup_hours, notes=o.notes,
+                created_at=o.created_at,
+            )
+        )
+    out.sort(key=lambda x: (x.pickup_date, x.created_at))
+    return out
 
 
 def sync_recent(db: Session, *, organization_id: UUID) -> int:

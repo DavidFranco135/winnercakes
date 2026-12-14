@@ -9,7 +9,7 @@ from src.domain.auth.roles import Role
 from src.domain.shared.exceptions import DomainError
 from src.interfaces.http.dependencies import get_db, require_org_role
 from src.interfaces.http.errors import as_http_exception
-from src.interfaces.http.v1.schemas import PublicStoreWebOrder, StoreCheckoutCreate
+from src.interfaces.http.v1.schemas import LiveSiteOrder, PublicStoreWebOrder, StoreCheckoutCreate
 
 router = APIRouter(prefix="/organizations/{organization_id}/checkout", tags=["checkout"])
 public_router = APIRouter(prefix="/public", tags=["public"])
@@ -49,3 +49,9 @@ def cancel_checkout(slug: str, token: str, db: Session = Depends(get_db)):
 def sync_checkout(organization_id: UUID, db: Session = Depends(get_db)) -> dict:
     """Pedidos abre e confere pagamentos do site que ainda não entraram."""
     return {"added": _run(lambda: checkout.sync_recent(db, organization_id=organization_id))}
+
+
+@router.get("/live", response_model=list[LiveSiteOrder], dependencies=[Depends(require_org_role(Role.VIEWER))])
+def live_checkout(organization_id: UUID, response: Response, db: Session = Depends(get_db)):
+    """Painel ao vivo: pedidos do site em andamento."""
+    return _run(lambda: checkout.live_orders(db, organization_id=organization_id), response)

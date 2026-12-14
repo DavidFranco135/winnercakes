@@ -115,7 +115,8 @@ def update_order(
 
 
 def _site_stock_hook(db: Session, order: Order, old_status: str, new_status: str) -> None:
-    """Pedidos que vieram do site reservam estoque: cancelar devolve, reabrir desconta."""
+    """Pedidos que vieram do site: atualiza o painel ao vivo e a página da cliente;
+    cancelar devolve o estoque reservado, reabrir desconta de novo."""
     if old_status == new_status or "Pedido pelo site" not in (order.notes or ""):
         return
     from src.application.store.checkout import on_gestor_status  # evita import circular
@@ -135,7 +136,7 @@ def delete_order(db: Session, *, organization_id: UUID, order_id: UUID) -> None:
     old_status = order.status
     OrderRepository(db).soft_delete(order)
     db.commit()
-    _site_stock_hook(db, order, old_status, "cancelled")
+    _site_stock_hook(db, order, old_status, "deleted")
 
 
 _IN_PROGRESS_STATUSES = {"production", "firing", "finishing", "packaging"}

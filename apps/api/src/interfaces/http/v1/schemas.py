@@ -1464,6 +1464,29 @@ class PublicStoreWebOrder(BaseModel):
     checkout_url: str = ""
     test_mode: bool = False
     whatsapp: str = ""  # da loja, para o cliente avisar
+    # Andamento depois de entrar em Pedidos: recebido → producao → pronto → retirado (ou cancelado).
+    progress: str | None = None
+
+
+class LiveSiteOrder(BaseModel):
+    """Pedido do site no painel ao vivo do gestor."""
+
+    order_id: str
+    status: str  # status em Pedidos
+    stage: str  # recebido | producao | pronto | retirado | cancelado
+    code: str
+    token: str
+    name: str
+    phone: str
+    lines: list[StoreCheckoutLine]
+    total: float
+    payment: str
+    paid: bool
+    pickup: str
+    pickup_date: str
+    pickup_hours: str = ""
+    notes: str = ""
+    created_at: str
 
 
 PublicStoreSettings.model_rebuild()
