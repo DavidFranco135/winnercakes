@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { ApiError, apiFetch } from "@/lib/api-client";
+import { isOwnerDevice, setOwnerDevice } from "@/lib/visits";
 
 type Totals = { views: number; unique: number; whatsapp: number };
 type Day = { date: string; views: number; unique: number; whatsapp: number };
@@ -199,11 +200,38 @@ export function VisitStats({ orgPath, accessToken }: { orgPath: string; accessTo
 
           <p className="text-[11px] leading-relaxed text-neutral-500">
             “Visitante” é uma pessoa diferente por dia (quem volta em outro dia conta de novo). Não guardamos IP nem
-            dados pessoais. Suas próprias visitas à loja também são contadas.
+            dados pessoais. Aparelhos onde alguém entrou no gestor não contam.
           </p>
+          <OwnerDeviceToggle />
         </>
       )}
       {!stats && !error && <p className="text-sm text-neutral-500">Carregando…</p>}
     </section>
+  );
+}
+
+
+// Este aparelho conta ou não nas visitas (ex.: o celular da dona que só abre o site).
+function OwnerDeviceToggle() {
+  const [owner, setOwner] = useState<boolean | null>(null);
+  useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setOwner(isOwnerDevice());
+  }, []);
+  if (owner === null) return null;
+  return (
+    <p className="flex flex-wrap items-center gap-2 text-[11px] text-neutral-400">
+      {owner ? "✓ Este aparelho não conta nas visitas." : "Este aparelho está contando como visitante."}
+      <button
+        type="button"
+        onClick={() => {
+          setOwnerDevice(!owner);
+          setOwner(!owner);
+        }}
+        className="rounded border border-neutral-700 px-2 py-0.5 text-neutral-300"
+      >
+        {owner ? "Voltar a contar" : "Não contar este aparelho"}
+      </button>
+    </p>
   );
 }

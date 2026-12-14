@@ -32,6 +32,36 @@ function getVisitorId(): string {
   }
 }
 
+// Aparelho da loja (onde alguém entrou no gestor, ou marcado em Minha Loja):
+// não conta visita, "online agora", produto visto nem clique no WhatsApp.
+const OWNER_KEY = "loja-aparelho-da-loja";
+
+export function isOwnerDevice(): boolean {
+  try {
+    return localStorage.getItem(OWNER_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+export function setOwnerDevice(on: boolean) {
+  try {
+    if (on) localStorage.setItem(OWNER_KEY, "1");
+    else localStorage.setItem(OWNER_KEY, "0");
+  } catch {
+    // sem armazenamento: segue contando
+  }
+}
+
+/** Marca o aparelho como da loja, a não ser que a dona tenha pedido para contar. */
+export function markOwnerDeviceOnLogin() {
+  try {
+    if (localStorage.getItem(OWNER_KEY) !== "0") localStorage.setItem(OWNER_KEY, "1");
+  } catch {
+    // ignora
+  }
+}
+
 const seenProductViews = new Set<string>();
 
 /**
@@ -39,6 +69,7 @@ const seenProductViews = new Set<string>();
  * Falhas são ignoradas. Cada produto conta uma vez por abertura da página.
  */
 export function trackStoreEvent(slug: string, kind: "product_view" | "whatsapp_click", productId?: string) {
+  if (isOwnerDevice()) return;
   if (kind === "product_view") {
     if (!productId) return;
     const key = `${slug}:${productId}`;
@@ -60,6 +91,7 @@ export function trackStoreEvent(slug: string, kind: "product_view" | "whatsapp_c
  */
 export function useVisitTracker(slug: string) {
   useEffect(() => {
+    if (isOwnerDevice()) return;
     const visitorId = getVisitorId();
     const sessionKey = `ks-visit-${slug}`;
     // Recarregar a página na mesma aba não conta como nova visita.

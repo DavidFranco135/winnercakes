@@ -1,5 +1,6 @@
 "use client";
 
+import { markOwnerDeviceOnLogin } from "@/lib/visits";
 import { createContext, useCallback, useContext, useEffect, useState } from "react";
 import { usePathname } from "next/navigation";
 import { apiFetch, ApiError, setLiveToken, setSessionRenewer } from "./api-client";
@@ -102,7 +103,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         const tokens = await refreshSession();
         setAccessToken(tokens.access_token);
         await loadMe(tokens.access_token);
-        setStatus("authenticated");
+        { markOwnerDeviceOnLogin(); setStatus("authenticated"); }
       } catch {
         setStatus("unauthenticated");
       }
@@ -156,7 +157,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       writeStoredRefreshToken(rememberMe ? (tokens.refresh_token ?? null) : null);
       setAccessToken(tokens.access_token);
       await loadMe(tokens.access_token);
-      setStatus("authenticated");
+      { markOwnerDeviceOnLogin(); setStatus("authenticated"); }
     },
     [loadMe]
   );
@@ -174,7 +175,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       });
       setAccessToken(tokens.access_token);
       await loadMe(tokens.access_token);
-      setStatus("authenticated");
+      { markOwnerDeviceOnLogin(); setStatus("authenticated"); }
     },
     [loadMe]
   );
