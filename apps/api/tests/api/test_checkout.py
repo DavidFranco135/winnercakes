@@ -274,3 +274,44 @@ def test_live_panel_backfills_old_orders(client: TestClient, shop):
     FestivalLiveRepository(db).update(UUID(org_id), "LIDX", lambda cur: ({}, None))
     rows = client.get(f"{base}/checkout/live", headers=headers).json()
     assert len(rows) == 1 and rows[0]["stage"] == "recebido"
+
+
+def test_coupons(client: TestClient, shop, monkeypatch):
+    monkeypatch.setattr(checkout, "_check_rate", lambda key: None)
+    slug, base, headers = shop["slug"], shop["base"], shop["headers"]
+    from src.application.store import use_cases as store_uc
+
+    settings = client.get(f"{base}/store", headers=headers).json()["settings"]
+    settings["coupons"] = [
+        {"code": "natal10", "kind": "percent", "value": 10, "end": "2026-12-25"},
+        {"code": "VALE20", "kind": "fixed", "value": 20, "min_total": 200, "max_uses": 1, "once_per_customer": False},
+        {"code": "VELHO", "kind": "percent", "value": 5, "end": "2026-12-01"},
+    ]
+    assert client.put(f"{base}/store", json=settings, headers=headers).status_code == 200
+    store_uc._public_cache.clear()
+    assert client.get(f"/api/v1/public/stores/{slug}").json()["settings"]["coupons_enabled"] is True
+
+    chk = lambda code, sub=240, phone="21987654321": client.post(  # noqa: E731
+        f"/api/v1/public/stores/{slug}/coupon", json={"code": code, "phone": phone, "subtotal": sub}).json()
+    assert chk("Natal10") == {"ok": True, "code": "NATAL10", "discount": 24.0, "label": "10% OFF",
+                              "message": "Cupom NATAL10 aplicado: 10% OFF"}
+    assert chk("VELHO")["message"] == "Esse cupom já venceu."
+    assert "a partir de R$ 200,00" in chk("VALE20", sub=120)["message"]
+    assert chk("NADA")["ok"] is False
+
+    o = _buy(client, slug, shop["cake"]["id"], coupon="natal10").json()
+    assert o["total"] == 216 and o["discount"] == 24 and o["coupon"] == "NATAL10"
+    order = client.get(f"{base}/orders", headers=headers).json()[0]
+    assert order["total_amount"] == 216 and "🏷️ Cupom NATAL10" in order["notes"]
+    # Mesma cliente não usa de novo.
+    assert chk("NATAL10")["message"] == "Você já usou esse cupom."
+    r = _buy(client, slug, shop["cake"]["id"], coupon="NATAL10")
+    assert r.status_code == 409 and "já usou" in r.json()["detail"]
+    # Cancelou em Pedidos: o uso volta.
+    client.patch(f"{base}/orders/{order['id']}", json={"status": "cancelled"}, headers=headers)
+    assert chk("NATAL10")["ok"] is True
+    assert client.get(f"{base}/checkout/coupons", headers=headers).json()["uses"]["NATAL10"] == 0
+
+    # Limite de usos no total.
+    assert _buy(client, slug, shop["cake"]["id"], coupon="VALE20", phone="21900001111").json()["total"] == 220
+    assert chk("VALE20", phone="21900002222")["message"] == "Esse cupom já esgotou."

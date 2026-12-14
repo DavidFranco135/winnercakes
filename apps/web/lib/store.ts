@@ -132,10 +132,27 @@ export type StoreSettings = {
   checkout_min_days?: number;
   // Só na loja pública: onde dá para retirar (calculado pelo servidor).
   pickup_options?: PickupOption[];
+  /** Mostra "Tem cupom?" no Pagar e retirar (os códigos ficam só no servidor). */
+  coupons_enabled?: boolean;
+  /** Só no gestor (Minha Loja). */
+  coupons?: StoreCoupon[];
   // Montagem por produto (kits) e regras de produção.
   product_builders?: Record<string, ProductOptionGroup[]>;
   product_lead_days?: Record<string, number>;
   product_daily_limit?: Record<string, number>;
+};
+
+export type StoreCoupon = {
+  code: string;
+  kind: "percent" | "fixed";
+  value: number;
+  min_total: number;
+  start: string;
+  end: string;
+  max_uses: number;
+  once_per_customer: boolean;
+  active: boolean;
+  note: string;
 };
 
 export type PickupOption = {

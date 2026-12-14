@@ -295,6 +295,12 @@ function Compra() {
                     <span>{formatBRL(l.qty * l.price)}</span>
                   </li>
                 ))}
+                {!!order.discount && (
+                  <li className="flex justify-between text-emerald-700">
+                    <span>🏷️ Cupom {order.coupon}</span>
+                    <span>−{formatBRL(order.discount)}</span>
+                  </li>
+                )}
                 <li className="flex justify-between pt-1 font-semibold">
                   <span>Total</span>
                   <span>{formatBRL(order.total)}</span>

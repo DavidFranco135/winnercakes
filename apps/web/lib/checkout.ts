@@ -28,6 +28,8 @@ export type WebOrder = {
   checkout_url: string;
   test_mode: boolean;
   whatsapp: string;
+  coupon?: string;
+  discount?: number;
   /** Andamento depois de entrar em Pedidos. */
   progress?: Progress | null;
 };
@@ -52,7 +54,18 @@ export type LiveSiteOrder = {
   pickup_hours?: string;
   notes?: string;
   created_at: string;
+  coupon?: string;
+  discount?: number;
 };
+
+export type CouponResult = { ok: boolean; code: string; discount: number; label: string; message: string };
+
+export function checkCoupon(slug: string, code: string, phone: string, subtotal: number): Promise<CouponResult> {
+  return apiFetch<CouponResult>(`/api/v1/public/stores/${encodeURIComponent(slug)}/coupon`, {
+    method: "POST",
+    body: JSON.stringify({ code, phone, subtotal }),
+  });
+}
 
 const path = (slug: string) => `/api/v1/public/stores/${encodeURIComponent(slug)}/checkout`;
 
@@ -72,6 +85,7 @@ export function createWebOrder(
     pickup_date: string;
     notes: string;
     return_url: string;
+    coupon?: string;
   }
 ): Promise<WebOrder> {
   return apiFetch<WebOrder>(path(slug), { method: "POST", body: JSON.stringify(body) });

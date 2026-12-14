@@ -111,6 +111,7 @@ def _checkout_public(db: Session, org, settings) -> dict:
         "checkout_methods": methods,
         "checkout_min_days": settings.checkout_min_days,
         "pickup_options": options,
+        "coupons_enabled": bool(methods) and any(c.active for c in settings.coupons),
     }
 
 

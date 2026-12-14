@@ -540,6 +540,11 @@ export default function PedidosAoVivoPage() {
                       Obs.: {o.notes}
                     </li>
                   )}
+                  {!!o.discount && (
+                    <li className="pt-1 text-xs text-emerald-300">
+                      🏷️ Cupom {o.coupon}: −{brl(o.discount)}
+                    </li>
+                  )}
                   <li className="pt-1 text-right font-semibold">
                     {brl(o.total)}
                   </li>
@@ -683,6 +688,11 @@ export default function PedidosAoVivoPage() {
                   </div>
                 ))}
                 {printing.notes && <p>Obs.: {printing.notes}</p>}
+                {!!printing.discount && (
+                  <p>
+                    Cupom {printing.coupon}: -{brl(printing.discount)}
+                  </p>
+                )}
                 <p>--------------------------------</p>
                 <p style={{ fontWeight: 700, fontSize: "14px" }}>
                   TOTAL: {brl(printing.total)}

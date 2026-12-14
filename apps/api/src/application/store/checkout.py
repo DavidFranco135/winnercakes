@@ -46,6 +46,7 @@ from src.interfaces.http.v1.schemas import (
     StoreCheckoutLine,
     StoreWebOrder,
     LiveSiteOrder,
+    CouponResult,
 )
 from src.infrastructure.repositories import OrderRepository
 
@@ -207,6 +208,8 @@ def _view(o: StoreWebOrder, whatsapp: str) -> PublicStoreWebOrder:
         checkout_url=o.checkout_url if waiting else "",
         test_mode=o.test_mode,
         whatsapp=whatsapp,
+        coupon=o.coupon,
+        discount=o.discount,
     )
 
 
@@ -268,6 +271,8 @@ def _order_note(o: StoreWebOrder) -> str:
     for line in o.lines:
         if line.choices_text:
             lines.append(f"• {line.qty}× {line.name} — {line.choices_text}")
+    if o.coupon:
+        lines.append(f"🏷️ Cupom {o.coupon}: −{_brl(o.discount)}")
     if o.stock_taken:
         names = {line.product_id: line.name for line in o.lines}
         held = ", ".join(f"{q}× {names.get(pid, 'produto')}" for pid, q in o.stock_taken.items())
@@ -305,12 +310,119 @@ def _create_gestor_order(db: Session, org_id: UUID, o: StoreWebOrder) -> str:
             unit_cost=None,
             unit_price=line.price,
         )
+    if o.discount:
+        add_order_item(
+            db, organization_id=org_id, order_id=order_id, project_id=None, project_version_id=None,
+            product_id=None, machine_id=None, material_id=None, quantity=1, unit_cost=None,
+            unit_price=-o.discount,
+        )
     if o.status == "pago":
         fresh = get_order(db, organization_id=org_id, order_id=order_id)
         _set_status_manually(db, fresh, new_status="paid", triggered_by=None)
         db.commit()
     _index_put(db, org_id, str(order_id), day=_day_from_token(o.token), status="paid" if o.status == "pago" else "order")
     return str(order_id)
+
+
+_COUPON_DOC = "CUPONS"  # usos de cada cupom: {"u": {CODIGO: {"n": usos, "p": [telefones]}}}
+
+
+def _brl(v: float) -> str:
+    return f"R$ {v:,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")
+
+
+def _coupon_label(c) -> str:
+    return f"{c.value:g}% OFF" if c.kind == "percent" else f"{_brl(c.value)} OFF"
+
+
+def _coupon_eval(settings, code: str, subtotal: float, today: str):
+    """Confere as regras fixas do cupom (sem os usos). Devolve (cupom, desconto)."""
+    code = re.sub(r"\s+", "", code or "").upper()
+    c = next((x for x in settings.coupons if x.code == code and x.active), None)
+    if c is None:
+        raise FestivalOrderError("Cupom não encontrado. Confira o código.")
+    if c.start and today < c.start:
+        raise FestivalOrderError(f"Esse cupom vale a partir de {_br(c.start)}.")
+    if c.end and today > c.end:
+        raise FestivalOrderError("Esse cupom já venceu.")
+    if c.min_total and subtotal < c.min_total:
+        raise FestivalOrderError(f"Esse cupom vale para pedidos a partir de {_brl(c.min_total)}.")
+    if c.kind == "percent":
+        discount = round(subtotal * c.value / 100, 2)
+    else:
+        discount = round(min(c.value, subtotal), 2)
+    return c, discount
+
+
+def _coupon_usage_problem(c, usage: dict, phone: str) -> str | None:
+    u = usage.get(c.code, {})
+    if c.max_uses and int(u.get("n", 0)) >= c.max_uses:
+        return "Esse cupom já esgotou."
+    if c.once_per_customer and phone and phone in u.get("p", []):
+        return "Você já usou esse cupom."
+    return None
+
+
+def check_coupon(db: Session, *, slug: str, code: str, phone: str, subtotal: float, client_key: str) -> CouponResult:
+    org, org_id = _org_for_slug(db, slug)
+    _check_rate(f"cupom:{slug}:{client_key}")
+    settings = _load_settings(org.settings)
+    try:
+        c, discount = _coupon_eval(settings, code, subtotal, today_brt())
+        usage = (FestivalLiveRepository(db).get(org_id, _COUPON_DOC) or {}).get("u", {})
+        problem = _coupon_usage_problem(c, usage, re.sub(r"\D", "", phone or ""))
+        if problem:
+            raise FestivalOrderError(problem)
+    except FestivalOrderError as exc:
+        return CouponResult(ok=False, message=str(exc))
+    return CouponResult(ok=True, code=c.code, discount=discount, label=_coupon_label(c),
+                        message=f"Cupom {c.code} aplicado: {_coupon_label(c)}")
+
+
+def _take_coupon(db: Session, org_id: UUID, c, phone: str, *, force_code: str = "") -> None:
+    code = force_code or c.code
+
+    def fn(current: dict | None):
+        doc = dict(current or {})
+        usage = dict(doc.get("u", {}))
+        if not force_code:
+            problem = _coupon_usage_problem(c, usage, phone)
+            if problem:
+                raise FestivalOrderError(problem)
+        u = dict(usage.get(code, {}))
+        u["n"] = int(u.get("n", 0)) + 1
+        u["p"] = [*u.get("p", []), phone][-5000:]
+        usage[code] = u
+        doc["u"] = usage
+        return doc, None
+
+    FestivalLiveRepository(db).update(org_id, _COUPON_DOC, fn)
+
+
+def _release_coupon(db: Session, org_id: UUID, code: str, phone: str) -> None:
+    if not code:
+        return
+
+    def fn(current: dict | None):
+        doc = dict(current or {})
+        usage = dict(doc.get("u", {}))
+        u = dict(usage.get(code, {}))
+        if u:
+            u["n"] = max(0, int(u.get("n", 0)) - 1)
+            phones = list(u.get("p", []))
+            if phone in phones:
+                phones.remove(phone)
+            u["p"] = phones
+            usage[code] = u
+        doc["u"] = usage
+        return doc, None
+
+    FestivalLiveRepository(db).update(org_id, _COUPON_DOC, fn)
+
+
+def coupon_usage(db: Session, *, organization_id: UUID) -> dict[str, int]:
+    usage = (FestivalLiveRepository(db).get(organization_id, _COUPON_DOC) or {}).get("u", {})
+    return {k: int(v.get("n", 0)) for k, v in usage.items()}
 
 
 def create(db: Session, *, slug: str, payload: StoreCheckoutCreate, client_key: str) -> PublicStoreWebOrder:
@@ -361,22 +473,37 @@ def create(db: Session, *, slug: str, payload: StoreCheckoutCreate, client_key: 
     phone = re.sub(r"\D", "", payload.phone)
     if len(phone) < 10:
         raise FestivalOrderError("Confira o número do WhatsApp.")
+    coupon = None
+    discount = 0.0
+    if payload.coupon.strip():
+        coupon, discount = _coupon_eval(settings, payload.coupon, total, day)
+        total = round(max(0.01, total - discount), 2)
 
     # Quantidade limitada (estoque do produto): desconta já; volta se não pagar.
     limits = {str(p.id): p.daily_limit for p in catalog.values() if p.daily_limit}
-    slots = _take_slots(db, org_id, pickup_date, lines, limits)
+    if coupon is not None:
+        _take_coupon(db, org_id, coupon, phone)
+    code = coupon.code if coupon is not None else ""
+    try:
+        slots = _take_slots(db, org_id, pickup_date, lines, limits)
+    except Exception:
+        _release_coupon(db, org_id, code, phone)
+        raise
     try:
         taken = _take_stock(db, org_id, lines)
     except Exception:
         _release_slots(db, org_id, pickup_date, slots)
+        _release_coupon(db, org_id, code, phone)
         raise
     try:
         return _create_order(
-            db, org, org_id, slug, settings, payload, option, pickup_date, lines, total, phone, mp, taken, slots
+            db, org, org_id, slug, settings, payload, option, pickup_date, lines, total, phone, mp, taken, slots,
+            coupon=code, discount=discount,
         )
     except Exception:
         _release_stock(db, org_id, taken)
         _release_slots(db, org_id, pickup_date, slots)
+        _release_coupon(db, org_id, code, phone)
         raise
 
 
@@ -494,7 +621,8 @@ def _clear_public(db: Session, org_id: UUID) -> None:
     store_use_cases._public_cache.clear()
 
 
-def _create_order(db, org, org_id, slug, settings, payload, option, pickup_date, lines, total, phone, mp, taken, slots):
+def _create_order(db, org, org_id, slug, settings, payload, option, pickup_date, lines, total, phone, mp, taken, slots,
+                  coupon: str = "", discount: float = 0.0):
     day = today_brt()
     now = datetime.now(UTC)
     order_id = secrets.token_hex(12)
@@ -519,6 +647,9 @@ def _create_order(db, org, org_id, slug, settings, payload, option, pickup_date,
             pickup_hours=option.hours,
             stock_taken=taken,
             limit_taken=slots,
+            coupon=coupon,
+            discount=discount,
+            coupon_held=bool(coupon),
             notes=" ".join(payload.notes.split()),
             status="a_pagar" if payload.payment == "local" else "aguardando",
             created_at=now.isoformat(),
@@ -572,7 +703,7 @@ def _create_order(db, org, org_id, slug, settings, payload, option, pickup_date,
             )
             attach(mp_order_id=charge.id, pix_code=charge.pix_code, pix_url=charge.pix_url)
     except PaymentProviderError:
-        attach(status="cancelado", stock_taken={}, limit_taken={})
+        attach(status="cancelado", stock_taken={}, limit_taken={}, coupon_held=False)
         raise
     return _view(box["order"], whatsapp)
 
@@ -610,11 +741,17 @@ def _sync(db: Session, org_id: UUID, day: str, o: StoreWebOrder) -> StoreWebOrde
                         x.stock_taken = {}
                         freed_slots.update(x.limit_taken)
                         x.limit_taken = {}
+                        if x.coupon_held:
+                            x.coupon_held = False
+                            freed_coupon["code"] = x.coupon
 
             freed_slots: dict = {}
+            freed_coupon: dict = {}
             _mutate(db, org_id, day, ch_exp)
             _release_stock(db, org_id, freed)
             _release_slots(db, org_id, o.pickup_date, freed_slots)
+            if freed_coupon:
+                _release_coupon(db, org_id, freed_coupon["code"], o.phone)
         return o
     box: dict = {}
 
@@ -627,6 +764,9 @@ def _sync(db: Session, org_id: UUID, day: str, o: StoreWebOrder) -> StoreWebOrde
                     # Pagou depois do prazo: o estoque tinha voltado; desconta de novo.
                     retake.update({line.product_id: line.qty for line in x.lines})
                     x.stock_taken = dict(retake)
+                    if x.coupon and not x.coupon_held:
+                        x.coupon_held = True
+                        box["recoupon"] = x.coupon
                 x.status = "pago"
                 x.paid_at = datetime.now(UTC).isoformat()
                 x.mp_payment_id = paid_id
@@ -635,6 +775,8 @@ def _sync(db: Session, org_id: UUID, day: str, o: StoreWebOrder) -> StoreWebOrde
                 box["order"] = x
 
     _mutate(db, org_id, day, ch)
+    if box.get("recoupon"):
+        _take_coupon(db, org_id, None, o.phone, force_code=box["recoupon"])
     if retake:
         repo = ProductRepository(db)
         for pid, qty in retake.items():
@@ -698,11 +840,17 @@ def cancel_public(db: Session, *, slug: str, token: str) -> PublicStoreWebOrder:
                     x.stock_taken = {}
                     freed_slots.update(x.limit_taken)
                     x.limit_taken = {}
+                    if x.coupon_held:
+                        x.coupon_held = False
+                        freed_coupon["code"] = x.coupon
 
         freed_slots: dict = {}
+        freed_coupon: dict = {}
         _mutate(db, org_id, day, ch)
         _release_stock(db, org_id, freed)
         _release_slots(db, org_id, o.pickup_date, freed_slots)
+        if freed_coupon:
+            _release_coupon(db, org_id, freed_coupon["code"], o.phone)
         o.status = "cancelado"
     return _view(o, _load_settings(org.settings).whatsapp)
 
@@ -752,6 +900,13 @@ def on_gestor_status(
             if x.order_id != target:
                 continue
             box["pickup_date"] = x.pickup_date
+            box["phone"] = x.phone
+            if cancelling and x.coupon_held:
+                x.coupon_held = False
+                box["free_coupon"] = x.coupon
+            elif reopening and x.coupon and not x.coupon_held:
+                x.coupon_held = True
+                box["retake_coupon"] = x.coupon
             if cancelling and (x.stock_taken or x.limit_taken):
                 box["free"] = dict(x.stock_taken)
                 box["free_slots"] = dict(x.limit_taken)
@@ -767,6 +922,10 @@ def on_gestor_status(
                 x.paid_at = datetime.now(UTC).isoformat()
 
     _mutate(db, organization_id, day, ch)
+    if box.get("free_coupon"):
+        _release_coupon(db, organization_id, box["free_coupon"], box["phone"])
+    if box.get("retake_coupon"):
+        _take_coupon(db, organization_id, None, box["phone"], force_code=box["retake_coupon"])
     if box.get("free"):
         _release_stock(db, organization_id, box["free"])
     if box.get("free_slots"):
@@ -810,7 +969,7 @@ def live_orders(db: Session, *, organization_id: UUID) -> list[LiveSiteOrder]:
                 order_id=gid, status=st, stage=stage(st), code=o.code, token=o.token, name=o.name,
                 phone=o.phone, lines=o.lines, total=o.total, payment=o.payment, paid=o.status == "pago",
                 pickup=o.pickup, pickup_date=o.pickup_date, pickup_hours=o.pickup_hours, notes=o.notes,
-                created_at=o.created_at,
+                created_at=o.created_at, coupon=o.coupon, discount=o.discount,
             )
         )
     out.sort(key=lambda x: (x.pickup_date, x.created_at))

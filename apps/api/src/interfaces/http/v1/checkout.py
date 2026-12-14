@@ -9,7 +9,13 @@ from src.domain.auth.roles import Role
 from src.domain.shared.exceptions import DomainError
 from src.interfaces.http.dependencies import get_db, require_org_role
 from src.interfaces.http.errors import as_http_exception
-from src.interfaces.http.v1.schemas import LiveSiteOrder, PublicStoreWebOrder, StoreCheckoutCreate
+from src.interfaces.http.v1.schemas import (
+    CouponCheck,
+    CouponResult,
+    LiveSiteOrder,
+    PublicStoreWebOrder,
+    StoreCheckoutCreate,
+)
 
 router = APIRouter(prefix="/organizations/{organization_id}/checkout", tags=["checkout"])
 public_router = APIRouter(prefix="/public", tags=["public"])
@@ -35,6 +41,14 @@ def create_checkout(
     return _run(lambda: checkout.create(db, slug=slug, payload=payload, client_key=client))
 
 
+@public_router.post("/stores/{slug}/coupon", response_model=CouponResult)
+def check_coupon(slug: str, payload: CouponCheck, request: Request, db: Session = Depends(get_db)) -> CouponResult:
+    forwarded = request.headers.get("x-forwarded-for", "")
+    client = forwarded.split(",")[0].strip() or (request.client.host if request.client else "?")
+    return _run(lambda: checkout.check_coupon(
+        db, slug=slug, code=payload.code, phone=payload.phone, subtotal=payload.subtotal, client_key=client))
+
+
 @public_router.get("/stores/{slug}/checkout/{token}", response_model=PublicStoreWebOrder)
 def get_checkout(slug: str, token: str, response: Response, db: Session = Depends(get_db)):
     return _run(lambda: checkout.get_public(db, slug=slug, token=token), response)
@@ -55,3 +69,9 @@ def sync_checkout(organization_id: UUID, db: Session = Depends(get_db)) -> dict:
 def live_checkout(organization_id: UUID, response: Response, db: Session = Depends(get_db)):
     """Painel ao vivo: pedidos do site em andamento."""
     return _run(lambda: checkout.live_orders(db, organization_id=organization_id), response)
+
+
+@router.get("/coupons", dependencies=[Depends(require_org_role(Role.VIEWER))])
+def coupon_usage(organization_id: UUID, response: Response, db: Session = Depends(get_db)) -> dict:
+    """Quantas vezes cada cupom já foi usado (Minha Loja)."""
+    return _run(lambda: {"uses": checkout.coupon_usage(db, organization_id=organization_id)}, response)

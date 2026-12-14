@@ -1,3 +1,4 @@
+import re
 from datetime import date, datetime
 from typing import Literal
 from uuid import UUID
@@ -1011,6 +1012,35 @@ class CartTier(BaseModel):
     percent: float = Field(gt=0, le=90)
 
 
+class StoreCoupon(BaseModel):
+    """Cupom de desconto digitado pela cliente no "Pagar e retirar"."""
+
+    code: str = Field(min_length=3, max_length=20)
+    kind: Literal["percent", "fixed"] = "percent"
+    value: float = Field(gt=0, le=10_000)
+    min_total: float = Field(default=0, ge=0, le=1_000_000)
+    start: str = Field(default="", pattern=r"^(\d{4}-\d{2}-\d{2})?$")
+    end: str = Field(default="", pattern=r"^(\d{4}-\d{2}-\d{2})?$")
+    max_uses: int = Field(default=0, ge=0, le=100_000)  # 0 = sem limite
+    once_per_customer: bool = True
+    active: bool = True
+    note: str = Field(default="", max_length=80)
+
+    @field_validator("code")
+    @classmethod
+    def _clean_code(cls, v: str) -> str:
+        code = re.sub(r"\s+", "", v).upper()
+        if not re.fullmatch(r"[A-Z0-9_-]{3,20}", code):
+            raise ValueError("O código do cupom usa só letras, números, - ou _ (3 a 20).")
+        return code
+
+    @model_validator(mode="after")
+    def _percent_limit(self):
+        if self.kind == "percent" and self.value > 90:
+            raise ValueError("Cupom de porcentagem: no máximo 90%.")
+        return self
+
+
 class StoreHighlight(BaseModel):
     title: str = Field(default="", max_length=80)
     text: str = Field(default="", max_length=240)
@@ -1183,6 +1213,8 @@ class StoreSettings(BaseModel):
         default_factory=lambda: ["pix", "cartao", "local"], max_length=3
     )
     checkout_min_days: int = Field(default=1, ge=0, le=60)  # antecedência mínima
+    # Cupons de desconto (valem no "Pagar e retirar").
+    coupons: list[StoreCoupon] = Field(default_factory=list, max_length=60)
     gallery: list[StoreGalleryPhoto] = Field(
         default_factory=lambda: [StoreGalleryPhoto(url=u, caption=c) for u, c in _DEFAULT_GALLERY],
         max_length=30,
@@ -1202,6 +1234,16 @@ class StoreSettings(BaseModel):
             if groups:
                 out[str(pid)[:64]] = groups
         return out
+
+    @field_validator("coupons")
+    @classmethod
+    def _unique_coupons(cls, value: list[StoreCoupon]) -> list[StoreCoupon]:
+        seen: set[str] = set()
+        for c in value:
+            if c.code in seen:
+                raise ValueError(f"O cupom {c.code} está repetido.")
+            seen.add(c.code)
+        return value
 
     @field_validator("product_lead_days", "product_daily_limit")
     @classmethod
@@ -1375,6 +1417,7 @@ class PublicStoreSettings(BaseModel):
     checkout_methods: list[str] = Field(default_factory=list)  # vazio = só WhatsApp
     checkout_min_days: int = 1
     pickup_options: list["PickupOption"] = Field(default_factory=list)
+    coupons_enabled: bool = False  # mostra o campo "Tem cupom?" (os códigos não vão para o site)
 
 
 class PickupOption(BaseModel):
@@ -1403,6 +1446,21 @@ class StoreCheckoutCreate(BaseModel):
     pickup_date: str = Field(default="", pattern=r"^(\d{4}-\d{2}-\d{2})?$")
     notes: str = Field(default="", max_length=500)
     return_url: str = Field(default="", max_length=300)
+    coupon: str = Field(default="", max_length=20)
+
+
+class CouponCheck(BaseModel):
+    code: str = Field(min_length=1, max_length=20)
+    phone: str = Field(default="", max_length=20)
+    subtotal: float = Field(ge=0, le=1_000_000)
+
+
+class CouponResult(BaseModel):
+    ok: bool
+    code: str = ""
+    discount: float = 0
+    label: str = ""
+    message: str = ""
 
 
 class StoreCheckoutLine(BaseModel):
@@ -1444,6 +1502,9 @@ class StoreWebOrder(BaseModel):
     limit_taken: dict[str, int] = Field(default_factory=dict)  # vagas do dia de retirada
     # Devolvido ao estoque porque o pedido foi cancelado em Pedidos (reabrir desconta de novo).
     stock_returned: dict[str, int] = Field(default_factory=dict)
+    coupon: str = ""
+    discount: float = 0  # desconto do cupom (o total já vem com ele)
+    coupon_held: bool = False  # uso do cupom contado (volta se não pagar/cancelar)
 
 
 class PublicStoreWebOrder(BaseModel):
@@ -1464,6 +1525,8 @@ class PublicStoreWebOrder(BaseModel):
     checkout_url: str = ""
     test_mode: bool = False
     whatsapp: str = ""  # da loja, para o cliente avisar
+    coupon: str = ""
+    discount: float = 0
     # Andamento depois de entrar em Pedidos: recebido → producao → pronto → retirado (ou cancelado).
     progress: str | None = None
 
@@ -1487,6 +1550,8 @@ class LiveSiteOrder(BaseModel):
     pickup_hours: str = ""
     notes: str = ""
     created_at: str
+    coupon: str = ""
+    discount: float = 0
 
 
 PublicStoreSettings.model_rebuild()

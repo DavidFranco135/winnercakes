@@ -47,7 +47,7 @@ export function CartDrawer({
   checkout,
 }: {
   // Compra com retirada pelo site (Pix, cartão ou pagar na retirada).
-  checkout?: { slug: string; methods: CheckoutMethod[]; pickups: PickupOption[]; minDays: number };
+  checkout?: { slug: string; methods: CheckoutMethod[]; pickups: PickupOption[]; minDays: number; coupons?: boolean };
   open: boolean;
   lines: OrderLine[];
   storeName: string;
@@ -364,6 +364,7 @@ export function CartDrawer({
                   onCustomer={onCustomer}
                   methods={checkout.methods}
                   pickups={checkout.pickups}
+                  coupons={!!checkout.coupons}
                   minDays={Math.max(checkout.minDays, ...lines.map((l) => l.product.lead_days ?? 0))}
                   onClose={() => setPaying(false)}
                   onDone={onClear}

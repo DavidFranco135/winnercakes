@@ -25,6 +25,7 @@ import { IMG_WIDTH, imgSrc } from "@/lib/img";
 import { focusFor, focusStyle } from "@/lib/focus";
 import { PhotoFramer } from "@/components/PhotoFramer";
 import { VisitStats } from "@/components/store/VisitStats";
+import { CouponsEditor } from "@/components/CouponsEditor";
 
 const EMPTY: StoreSettings = {
   display_name: "",
@@ -111,6 +112,7 @@ export default function LojaAdminPage() {
   // A loja foi salva em outra aba/aparelho depois que esta página abriu:
   // salvar daqui apagaria aquelas mudanças, então pergunta antes.
   const [conflict, setConflict] = useState(false);
+  const [couponUses, setCouponUses] = useState<Record<string, number>>({});
 
   const load = useCallback(async () => {
     if (!accessToken || !currentOrganizationId) return;
@@ -122,6 +124,9 @@ export default function LojaAdminPage() {
       ]);
       setSlug(store.slug);
       setProducts(productsData);
+      apiFetch<{ uses: Record<string, number> }>(`${orgPath}/checkout/coupons`, { accessToken })
+        .then((r) => setCouponUses(r.uses ?? {}))
+        .catch(() => {});
       // Alterações não salvas de antes (ex.: o celular fechou o app em segundo
       // plano) voltam por cima do que está salvo.
       const sig = settingsSignature(store.settings);
@@ -524,6 +529,8 @@ export default function LojaAdminPage() {
         highlights: settings.highlights.filter((h) => h.title.trim() || h.text.trim()),
         trust_badges: (settings.trust_badges ?? []).map((b) => b.trim()).filter(Boolean),
         cart_tiers: (settings.cart_tiers ?? []).filter((t) => t.percent > 0 && t.min_total > 0),
+        // Cupom sem código ou sem valor (rascunho) não vai.
+        coupons: (settings.coupons ?? []).filter((c) => c.code.trim().length >= 3 && c.value > 0),
         // Só grava a ordem se o lojista reordenou; assim ids apagados saem da lista.
         product_order: settings.product_order.length > 0 ? orderedProducts.map((p) => p.id) : [],
         categories: settings.categories
@@ -1125,6 +1132,18 @@ export default function LojaAdminPage() {
                 Quantidade limitada: use o <b>estoque</b> do produto (Produtos → Editar) — cada pedido do site desconta sozinho e,
                 ao zerar, aparece esgotado. Produtos com “preço a consultar” continuam só pelo WhatsApp.
               </p>
+            </Card>
+
+            <Card
+              title="Cupons de desconto"
+              hint="Códigos como NATAL10 que a cliente digita no “Pagar e retirar”: porcentagem ou valor em reais, com validade, pedido mínimo, limite de usos e uma vez por cliente."
+            >
+              <CouponsEditor
+                coupons={settings.coupons ?? []}
+                onChange={(next) => update({ coupons: next })}
+                uses={couponUses}
+                checkoutOn={Boolean(settings.checkout_enabled)}
+              />
             </Card>
 
             <Card

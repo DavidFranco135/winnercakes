@@ -9,6 +9,7 @@ import { ApiError } from "@/lib/api-client";
 import {
   CHECKOUT_LABELS,
   addDaysISO,
+  checkCoupon,
   createWebOrder,
   saveWebOrder,
   webOrderHref,
@@ -27,6 +28,7 @@ export function StoreCheckout({
   methods,
   pickups,
   minDays,
+  coupons = false,
   onClose,
   onDone,
 }: {
@@ -38,6 +40,7 @@ export function StoreCheckout({
   methods: CheckoutMethod[];
   pickups: PickupOption[];
   minDays: number;
+  coupons?: boolean;
   onClose: () => void;
   onDone: () => void;
 }) {
@@ -47,6 +50,13 @@ export function StoreCheckout({
   const [agree, setAgree] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [couponOpen, setCouponOpen] = useState(false);
+  const [couponCode, setCouponCode] = useState("");
+  const [coupon, setCoupon] = useState<{ code: string; discount: number; label: string } | null>(null);
+  const [couponMsg, setCouponMsg] = useState<string | null>(null);
+  const [couponBusy, setCouponBusy] = useState(false);
+  const discount = coupon ? Math.min(coupon.discount, total - 0.01) : 0;
+  const pay = Math.round((total - discount) * 100) / 100;
   const option = pickups.find((p) => p.label === pickup);
   const minDate = addDaysISO(minDays);
   const weekdayOf = (iso: string) => new Date(`${iso}T12:00:00`).getDay();
@@ -68,6 +78,23 @@ export function StoreCheckout({
       document.body.style.overflow = prev;
     };
   }, []);
+
+  async function applyCoupon() {
+    const code = couponCode.trim();
+    if (!code || couponBusy) return;
+    setCouponBusy(true);
+    setCouponMsg(null);
+    try {
+      const r = await checkCoupon(slug, code, customer.phone ?? "", total);
+      if (r.ok) setCoupon({ code: r.code, discount: r.discount, label: r.label });
+      else setCoupon(null);
+      setCouponMsg(r.message);
+    } catch (err) {
+      setCouponMsg(err instanceof ApiError ? err.message : "Sem conexão para conferir o cupom.");
+    } finally {
+      setCouponBusy(false);
+    }
+  }
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
@@ -97,13 +124,16 @@ export function StoreCheckout({
         pickup: option.label,
         pickup_date: option.date || day,
         notes,
+        coupon: coupon?.code ?? "",
         return_url: `${window.location.origin}${webOrderHref(slug, "{token}").replace(encodeURIComponent("{token}"), "{token}")}`,
       });
       saveWebOrder(slug, order.token, order.code);
       onDone();
       window.location.href = payment === "cartao" && order.checkout_url ? order.checkout_url : webOrderHref(slug, order.token);
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : "Sem conexão. Tente de novo.");
+      const msg = err instanceof ApiError ? err.message : "Sem conexão. Tente de novo.";
+      if (coupon && /cupom/i.test(msg)) setCoupon(null);
+      setError(msg);
       setBusy(false);
     }
   }
@@ -138,9 +168,21 @@ export function StoreCheckout({
               </span>
             </li>
           ))}
+          {coupon && (
+            <>
+              <li className="flex justify-between border-t border-[var(--line)] pt-2">
+                <span>Subtotal</span>
+                <span>{formatBRL(total)}</span>
+              </li>
+              <li className="flex justify-between text-emerald-700">
+                <span>🏷️ Cupom {coupon.code} ({coupon.label})</span>
+                <span>−{formatBRL(discount)}</span>
+              </li>
+            </>
+          )}
           <li className="flex justify-between border-t border-[var(--line)] pt-2 font-semibold">
             <span>Total</span>
-            <span>{formatBRL(total)}</span>
+            <span>{formatBRL(pay)}</span>
           </li>
         </ul>
 
@@ -193,6 +235,46 @@ export function StoreCheckout({
           </label>
         )}
 
+        {coupons &&
+          (couponOpen || coupon ? (
+            <div className="space-y-1.5">
+              <div className="flex gap-2">
+                <input
+                  value={couponCode}
+                  onChange={(e) => {
+                    setCouponCode(e.target.value.toUpperCase());
+                    if (coupon) setCoupon(null);
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") {
+                      e.preventDefault();
+                      applyCoupon();
+                    }
+                  }}
+                  placeholder="Código do cupom"
+                  autoCapitalize="characters"
+                  maxLength={20}
+                  className={`${field} uppercase`}
+                />
+                <button
+                  type="button"
+                  onClick={applyCoupon}
+                  disabled={couponBusy || !couponCode.trim()}
+                  className="shrink-0 rounded-2xl border border-[var(--accent)] px-4 text-sm font-semibold text-[var(--accent-text)] disabled:opacity-50"
+                >
+                  {couponBusy ? "…" : "Aplicar"}
+                </button>
+              </div>
+              {couponMsg && (
+                <p className={`text-xs ${coupon ? "text-emerald-700" : "text-red-600"}`}>{coupon ? `✓ ${couponMsg}` : couponMsg}</p>
+              )}
+            </div>
+          ) : (
+            <button type="button" onClick={() => setCouponOpen(true)} className="text-sm font-medium text-[var(--accent-text)] underline">
+              🏷️ Tem cupom de desconto?
+            </button>
+          ))}
+
         <fieldset className="space-y-2">
           <legend className="mb-1.5 text-sm font-semibold">Como quer pagar?</legend>
           <div className="grid gap-2 sm:grid-cols-3">
@@ -222,10 +304,10 @@ export function StoreCheckout({
           {busy
             ? "Enviando…"
             : payment === "local"
-              ? `Fazer pedido · pagar ${formatBRL(total)} na retirada`
+              ? `Fazer pedido · pagar ${formatBRL(pay)} na retirada`
               : payment === "cartao"
-                ? `Pagar ${formatBRL(total)} com cartão`
-                : `Gerar Pix de ${formatBRL(total)}`}
+                ? `Pagar ${formatBRL(pay)} com cartão`
+                : `Gerar Pix de ${formatBRL(pay)}`}
         </button>
       </form>
     </div>,

@@ -1631,6 +1631,7 @@ export function Storefront({ slug }: { slug: string }) {
           methods: settings.checkout_methods ?? [],
           pickups: settings.pickup_options ?? [],
           minDays: settings.checkout_min_days ?? 1,
+          coupons: !!settings.coupons_enabled,
         }}
       />
     </div>
