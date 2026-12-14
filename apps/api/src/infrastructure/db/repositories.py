@@ -1348,6 +1348,12 @@ class StoreVisitRepository:
     def __init__(self, session: Session) -> None:
         self.session = session
 
+    def reset(self, organization_id: UUID) -> None:
+        """Zera o contador: apaga visitas por dia, produtos vistos e presença."""
+        for model in (StoreVisitDay, StoreProductDay, StoreVisitor):
+            self.session.query(model).filter(model.organization_id == organization_id).delete()
+        self.session.commit()
+
     def mark_seen(self, organization_id: UUID, visitor_id: str, *, now: datetime) -> None:
         visitor = self.session.get(StoreVisitor, (organization_id, visitor_id))
         if visitor is None:

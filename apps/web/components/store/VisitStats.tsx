@@ -203,6 +203,7 @@ export function VisitStats({ orgPath, accessToken }: { orgPath: string; accessTo
             dados pessoais. Aparelhos onde alguém entrou no gestor não contam.
           </p>
           <OwnerDeviceToggle />
+          <ResetStats orgPath={orgPath} accessToken={accessToken} onDone={loadStats} />
         </>
       )}
       {!stats && !error && <p className="text-sm text-neutral-500">Carregando…</p>}
@@ -232,6 +233,40 @@ function OwnerDeviceToggle() {
       >
         {owner ? "Voltar a contar" : "Não contar este aparelho"}
       </button>
+    </p>
+  );
+}
+
+
+// Zera visitas, visitantes, cliques no WhatsApp e produtos mais vistos.
+function ResetStats({ orgPath, accessToken, onDone }: { orgPath: string; accessToken: string; onDone: () => void }) {
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState<string | null>(null);
+  async function reset() {
+    if (!window.confirm("Zerar o contador? Apaga as visitas, os visitantes, os cliques no WhatsApp e os produtos mais vistos. Não dá para desfazer.")) return;
+    setBusy(true);
+    setMsg(null);
+    try {
+      await apiFetch(`${orgPath}/store/analytics`, { method: "DELETE", accessToken });
+      setMsg("✓ Contador zerado.");
+      onDone();
+    } catch (err) {
+      setMsg(err instanceof ApiError ? err.message : "Não deu para zerar agora.");
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <p className="flex flex-wrap items-center gap-2 text-[11px] text-neutral-400">
+      <button
+        type="button"
+        onClick={reset}
+        disabled={busy}
+        className="rounded border border-red-500/40 px-2 py-0.5 text-red-300 disabled:opacity-40"
+      >
+        {busy ? "Zerando…" : "Zerar contador"}
+      </button>
+      {msg}
     </p>
   );
 }

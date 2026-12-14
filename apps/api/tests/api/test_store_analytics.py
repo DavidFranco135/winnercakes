@@ -123,3 +123,19 @@ def test_unknown_store_returns_404_and_analytics_require_login(client: TestClien
 
     assert _ping(client, "loja-que-nao-existe", "visitante-aaaa1111", new_visit=True).status_code == 404
     assert client.get(f"/api/v1/organizations/{org_id}/store/analytics").status_code in (401, 403)
+
+
+def test_reset_zeroes_everything(client: TestClient):
+    org_id, slug, headers = _setup(client)
+    url = f"/api/v1/organizations/{org_id}/store/analytics"
+    assert _ping(client, slug, "visitante-aaaa1111", new_visit=True).status_code == 204
+    client.post(f"/api/v1/public/stores/{slug}/event", json={"kind": "whatsapp_click"})
+    assert client.get(url, headers=headers).json()["today"]["views"] == 1
+    assert client.delete(url, headers=headers).status_code == 204
+    stats = client.get(url, headers=headers).json()
+    assert stats["today"] == {"views": 0, "unique": 0, "whatsapp": 0}
+    assert stats["last30"] == {"views": 0, "unique": 0, "whatsapp": 0}
+    assert stats["online"] == 0 and stats["top_products"] == []
+    # Depois de zerar, volta a contar normalmente.
+    assert _ping(client, slug, "visitante-bbbb2222", new_visit=True).status_code == 204
+    assert client.get(url, headers=headers).json()["today"]["views"] == 1

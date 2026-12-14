@@ -162,3 +162,8 @@ def get_stats(db: Session, *, organization_id: UUID) -> StoreAnalyticsResponse:
         days=days,
         top_products=top_products,
     )
+
+
+def reset_stats(db: Session, *, organization_id: UUID) -> None:
+    """Zera visitas, visitantes, cliques no WhatsApp e produtos mais vistos."""
+    StoreVisitRepository(db).reset(organization_id)

@@ -63,6 +63,17 @@ def get_store_analytics(
     return analytics_use_cases.get_stats(db, organization_id=organization_id)
 
 
+@router.delete(
+    "/analytics",
+    status_code=status.HTTP_204_NO_CONTENT,
+    dependencies=[Depends(require_org_role(Role.ADMIN))],
+)
+def reset_store_analytics(organization_id: UUID, db: Session = Depends(get_db)) -> Response:
+    """Zera o contador de visitas (Minha Loja → Visitas da loja)."""
+    analytics_use_cases.reset_stats(db, organization_id=organization_id)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
 @router.get(
     "/analytics/online",
     response_model=StoreOnlineResponse,

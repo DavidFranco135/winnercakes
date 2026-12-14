@@ -1654,6 +1654,18 @@ class StoreVisitRepository:
             )
         return rows
 
+    def reset(self, organization_id: UUID) -> None:
+        """Zera o contador: apaga visitas por dia, produtos vistos e presença."""
+        for col in (self._days(organization_id), self._product_days(organization_id), self._visitors(organization_id)):
+            while True:
+                snaps = list(col.limit(400).stream())
+                if not snaps:
+                    break
+                batch = self.client.batch()
+                for snap in snaps:
+                    batch.delete(snap.reference)
+                batch.commit()
+
     def prune_visitors(self, organization_id: UUID, *, before: datetime) -> None:
         old = (
             self._visitors(organization_id)
