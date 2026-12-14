@@ -332,7 +332,7 @@ export function ProductModal({
                 const cur = opts[g.id] ?? [];
                 const bad = tried && (cur.length < g.min || cur.length > g.max);
                 return (
-                  <fieldset key={g.id} className={`space-y-2 rounded-2xl border p-3 ${bad ? "border-red-400" : "border-[var(--line)]"}`}>
+                  <fieldset key={g.id} data-group={g.id} className={`scroll-mt-24 space-y-2 rounded-2xl border p-3 ${bad ? "border-red-400 bg-red-50/60" : "border-[var(--line)]"}`}>
                     <legend className="px-1 text-sm font-semibold">
                       {gi + 1}. {g.title}
                       <span className="ml-2 text-xs font-normal text-[var(--muted)]">
@@ -408,20 +408,33 @@ export function ProductModal({
             </div>
           )}
 
-          <div className="mt-auto flex flex-col gap-2.5">
+          {/* Botão sempre à vista no celular (as escolhas podem ficar mais abaixo). */}
+          <div className="sticky bottom-0 -mx-1 mt-auto flex flex-col gap-2.5 bg-[var(--surface)] px-1 pb-1 pt-3">
             {product.available && tried && problem && (
               <p className="text-center text-sm text-red-600">{problem}</p>
             )}
             {product.available && (
               <button
-                onClick={() => {
+                onClick={(e) => {
                   if (!groups.length) return onSave(qty, note.trim());
                   setTried(true);
-                  if (!problem) onSave(qty, note.trim(), opts);
+                  if (!problem) return onSave(qty, note.trim(), opts);
+                  // Falta escolher: leva até a primeira etapa incompleta.
+                  const root = (e.currentTarget as HTMLElement).closest("[role=dialog]") ?? document;
+                  const missing = groups.find((g) => {
+                    const cur = opts[g.id] ?? [];
+                    return cur.length < g.min || cur.length > g.max;
+                  });
+                  if (missing)
+                    root.querySelector(`[data-group="${missing.id}"]`)?.scrollIntoView({ behavior: "smooth", block: "center" });
                 }}
                 className="fx-btn inline-flex h-12 items-center justify-center gap-2 rounded-full bg-[var(--accent)] px-6 text-sm font-semibold text-[var(--accent-ink)] shadow-lg transition hover:-translate-y-0.5 hover:shadow-xl active:translate-y-0"
               >
-                {line ? "Atualizar no pedido" : "Adicionar ao pedido"}
+                {problem && groups.length && !tried
+                  ? `Escolher ${groups.find((g) => (opts[g.id] ?? []).length < g.min)?.title.toLowerCase() ?? "opções"}`
+                  : line
+                    ? "Atualizar no pedido"
+                    : "Adicionar ao pedido"}
                 {product.price_on_request ? "" : ` · ${priceLabel(priced, qty)}`}
               </button>
             )}

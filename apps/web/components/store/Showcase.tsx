@@ -19,14 +19,21 @@ function flavorThumb(url: string): string {
     : imgSrc(url, IMG_WIDTH.card);
 }
 
+export type FlavorSlice = { price: number; soldOut: boolean };
+
 export function FlavorsSection({
   flavors,
   heading,
   footer,
+  sliceOf,
+  onSlice,
 }: {
   flavors?: StoreFlavor[];
   heading: React.ReactNode;
   footer?: React.ReactNode;
+  /** Fatia à venda deste sabor (estoque da fábrica), se houver. */
+  sliceOf?: (flavor: string) => FlavorSlice | null;
+  onSlice?: (flavor: string) => void;
 }) {
   const list = (flavors ?? []).filter((f) => f.name.trim());
   const withPhoto = list.filter((f) => f.photo_url);
@@ -56,16 +63,20 @@ export function FlavorsSection({
   return (
     <section className="space-y-7">
       <Reveal>{heading}</Reveal>
-      <p className="-mt-3 text-center text-sm text-[var(--muted)]">Toque no sabor para ver todas as camadas do recheio.</p>
+      <p className="-mt-3 text-center text-sm text-[var(--muted)]">
+        Toque no sabor para ver todas as camadas do recheio
+        {list.some((f) => sliceOf?.(f.name)) ? " — e peça a fatia para retirar." : "."}
+      </p>
       <div className="grid grid-cols-3 gap-2.5 sm:grid-cols-4 sm:gap-4 lg:grid-cols-6 xl:grid-cols-7">
         {list.map((f, i) => (
-          <Reveal key={`${f.name}-${i}`} delay={(i % 6) * 50}>
+          <Reveal key={`${f.name}-${i}`} delay={(i % 6) * 50} className="h-full">
+            <div className="flex h-full flex-col">
             <button
               type="button"
               disabled={!f.photo_url}
               onClick={() => f.photo_url && setOpen(withPhoto.indexOf(f))}
               style={{ "--fx-delay": `${(i * 1.3) % 7.5}s` } as React.CSSProperties}
-              className="fx-spotlight fx-card-gleam group block h-full w-full overflow-hidden rounded-3xl border border-[var(--line)] bg-[var(--surface)] text-left shadow-sm transition duration-500 hover:-translate-y-1.5 hover:shadow-xl disabled:cursor-default"
+              className="fx-spotlight fx-card-gleam group block w-full flex-1 overflow-hidden rounded-3xl border border-[var(--line)] bg-[var(--surface)] text-left shadow-sm transition duration-500 hover:-translate-y-1.5 hover:shadow-xl disabled:cursor-default"
             >
               {f.photo_url ? (
                 <div className="relative aspect-square overflow-hidden bg-[var(--accent-soft)]">
@@ -91,6 +102,21 @@ export function FlavorsSection({
                 {f.name}
               </p>
             </button>
+            {(() => {
+              const sl = sliceOf?.(f.name);
+              if (!sl || !onSlice) return null;
+              return (
+                <button
+                  type="button"
+                  disabled={sl.soldOut}
+                  onClick={() => onSlice(f.name)}
+                  className="mt-1.5 w-full rounded-full border border-[var(--accent)] bg-[var(--surface)] px-2 py-1.5 text-[11px] font-semibold text-[var(--accent-text)] transition hover:bg-[var(--accent-soft)] disabled:border-[var(--line)] disabled:text-[var(--muted)] sm:text-xs"
+                >
+                  {sl.soldOut ? "Fatia esgotada" : `+ Fatia ${formatBRL(sl.price)}`}
+                </button>
+              );
+            })()}
+            </div>
           </Reveal>
         ))}
       </div>
@@ -140,7 +166,25 @@ export function FlavorsSection({
               onSwipe={(d) => step(d)}
             />
             <figcaption className="pt-3 text-center text-sm text-white/85">
+              {(() => {
+                const sl = sliceOf?.(current.name);
+                if (!sl || sl.soldOut || !onSlice) return null;
+                return (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setOpen(null);
+                      onSlice(current.name);
+                    }}
+                    className="mb-3 rounded-full bg-[var(--accent)] px-5 py-2.5 text-sm font-semibold text-[var(--accent-ink)] shadow-lg"
+                  >
+                    + Pedir fatia de {current.name} · {formatBRL(sl.price)}
+                  </button>
+                );
+              })()}
+              <span className="block">
               {current.name} · {(open ?? 0) + 1} de {withPhoto.length}
+              </span>
               <span className="block text-xs text-white/55">Use dois dedos (ou toque duas vezes) para dar zoom</span>
             </figcaption>
           </figure>

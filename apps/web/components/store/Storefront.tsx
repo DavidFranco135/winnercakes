@@ -346,6 +346,15 @@ export function Storefront({ slug }: { slug: string }) {
     store?.cake_items?.forEach((p) => p.table_ref && map.set(p.table_ref, p.id));
     return map;
   }, [store]);
+  // Fatias à venda (Produtos → "Fatia · Sabor"), para o botão nos sabores.
+  const sliceByFlavor = useMemo(() => {
+    const map = new Map<string, PublicProduct>();
+    store?.products.forEach((p) => {
+      const m = /^fatia\s*[·:-]\s*(.+)$/i.exec(p.name.trim());
+      if (m) map.set(m[1].trim().toLowerCase(), p);
+    });
+    return map;
+  }, [store]);
   const pickCake = useCallback(
     (ref: string) => {
       const id = cakeByRef.get(ref);
@@ -975,6 +984,15 @@ export function Storefront({ slug }: { slug: string }) {
               <div id="sec-sabores" className="scroll-mt-36">
               <FlavorsSection
                 flavors={settings.flavors}
+                sliceOf={(name) => {
+                  const p = sliceByFlavor.get(name.trim().toLowerCase());
+                  if (!p || p.price_on_request) return null;
+                  return { price: unitPrice(p), soldOut: !p.available || p.stock_quantity === 0 };
+                }}
+                onSlice={(name) => {
+                  const p = sliceByFlavor.get(name.trim().toLowerCase());
+                  if (p) setOpenProductId(p.id);
+                }}
                 heading={
                   <SectionTitle
                     eyebrow="Escolha o seu favorito"
