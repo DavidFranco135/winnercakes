@@ -155,6 +155,26 @@ def test_limited_stock_takes_and_returns(client: TestClient, shop, monkeypatch):
     client.post(f"/api/v1/public/stores/{slug}/checkout/{o['token']}/cancel")
     assert stock() == 1
 
+    # Pagar na retirada e a cliente não veio: cancelar em Pedidos devolve ao estoque.
+    orders = client.get(f"{base}/orders", headers=headers).json()
+    assert len(orders) == 1 and "📦 Estoque reservado: 2× Bolo Ninho" in orders[0]["notes"]
+    oid = orders[0]["id"]
+    assert client.patch(f"{base}/orders/{oid}", json={"status": "cancelled"}, headers=headers).status_code == 200
+    assert stock() == 3
+    # Cancelar de novo não devolve duas vezes.
+    client.patch(f"{base}/orders/{oid}", json={"status": "cancelled"}, headers=headers)
+    assert stock() == 3
+    # Reabriu: desconta de novo.
+    assert client.patch(f"{base}/orders/{oid}", json={"status": "order"}, headers=headers).status_code == 200
+    assert stock() == 1
+    # Excluir o pedido também devolve.
+    assert client.delete(f"{base}/orders/{oid}", headers=headers).status_code == 204
+    assert stock() == 3
+    # Pedido criado à mão no gestor não mexe no estoque ao cancelar.
+    manual = client.post(f"{base}/orders", json={"customer_id": orders[0]["customer_id"], "notes": "balcão"}, headers=headers).json()
+    client.patch(f"{base}/orders/{manual['id']}", json={"status": "cancelled"}, headers=headers)
+    assert stock() == 3
+
 
 def test_builder_kit_prices_choices_lead_and_daily_limit(client: TestClient, shop, monkeypatch):
     monkeypatch.setattr(checkout, "_check_rate", lambda key: None)

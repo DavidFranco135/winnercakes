@@ -94,6 +94,7 @@ def update_order(
     triggered_by: UUID | None = None,
 ) -> Order:
     order = get_order(db, organization_id=organization_id, order_id=order_id)
+    old_status = order.status
     if status is not None and status != order.status:
         _set_status_manually(db, order, new_status=status, triggered_by=triggered_by)
     if customer_id is not None:
@@ -108,13 +109,33 @@ def update_order(
     if production_status is not None:
         order.production_status = production_status
     db.commit()
+    if status is not None:
+        _site_stock_hook(db, order, old_status, status)
     return order
+
+
+def _site_stock_hook(db: Session, order: Order, old_status: str, new_status: str) -> None:
+    """Pedidos que vieram do site reservam estoque: cancelar devolve, reabrir desconta."""
+    if old_status == new_status or "Pedido pelo site" not in (order.notes or ""):
+        return
+    from src.application.store.checkout import on_gestor_status  # evita import circular
+
+    on_gestor_status(
+        db,
+        organization_id=order.organization_id,
+        order_id=order.id,
+        created_at=order.created_at,
+        old_status=old_status,
+        new_status=new_status,
+    )
 
 
 def delete_order(db: Session, *, organization_id: UUID, order_id: UUID) -> None:
     order = get_order(db, organization_id=organization_id, order_id=order_id)
+    old_status = order.status
     OrderRepository(db).soft_delete(order)
     db.commit()
+    _site_stock_hook(db, order, old_status, "cancelled")
 
 
 _IN_PROGRESS_STATUSES = {"production", "firing", "finishing", "packaging"}
@@ -177,6 +198,7 @@ def transition_order_status(
     triggered_by: UUID | None = None,
 ) -> Order:
     order = get_order(db, organization_id=organization_id, order_id=order_id)
+    old_status = order.status
     validate_transition(order.status, new_status)
     OrderRepository(db).update_status(order, new_status=new_status)
     _sync_production_status(order, new_status)
@@ -191,6 +213,7 @@ def transition_order_status(
             created_by=triggered_by,
         )
     db.commit()
+    _site_stock_hook(db, order, old_status, new_status)
     return order
 
 

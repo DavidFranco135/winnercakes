@@ -1442,6 +1442,8 @@ class StoreWebOrder(BaseModel):
     test_mode: bool = False
     stock_taken: dict[str, int] = Field(default_factory=dict)  # devolve se não pagar
     limit_taken: dict[str, int] = Field(default_factory=dict)  # vagas do dia de retirada
+    # Devolvido ao estoque porque o pedido foi cancelado em Pedidos (reabrir desconta de novo).
+    stock_returned: dict[str, int] = Field(default_factory=dict)
 
 
 class PublicStoreWebOrder(BaseModel):

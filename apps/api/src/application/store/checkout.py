@@ -49,6 +49,7 @@ from src.interfaces.http.v1.schemas import (
 
 HOLD_MINUTES = {"pix": 30, "cartao": 40}
 _PAY_LABEL = {"pix": "Pix", "cartao": "Cartão", "local": "Na retirada"}
+RESERVED_MARK = "📦 Estoque reservado"
 _WEEKDAY = ["domingo", "segunda", "terça", "quarta", "quinta", "sexta", "sábado"]
 
 
@@ -197,6 +198,10 @@ def _order_note(o: StoreWebOrder) -> str:
     for line in o.lines:
         if line.choices_text:
             lines.append(f"• {line.qty}× {line.name} — {line.choices_text}")
+    if o.stock_taken:
+        names = {line.product_id: line.name for line in o.lines}
+        held = ", ".join(f"{q}× {names.get(pid, 'produto')}" for pid, q in o.stock_taken.items())
+        lines.append(f"{RESERVED_MARK}: {held} (cancelar este pedido devolve ao estoque)")
     if o.notes:
         lines.append(f"Obs.: {o.notes}")
     return "\n".join(lines)
@@ -550,6 +555,7 @@ def _sync(db: Session, org_id: UUID, day: str, o: StoreWebOrder) -> StoreWebOrde
                 if x.status == "expirado":
                     # Pagou depois do prazo: o estoque tinha voltado; desconta de novo.
                     retake.update({line.product_id: line.qty for line in x.lines})
+                    x.stock_taken = dict(retake)
                 x.status = "pago"
                 x.paid_at = datetime.now(UTC).isoformat()
                 x.mp_payment_id = paid_id
@@ -621,6 +627,65 @@ def cancel_public(db: Session, *, slug: str, token: str) -> PublicStoreWebOrder:
         _release_slots(db, org_id, o.pickup_date, freed_slots)
         o.status = "cancelado"
     return _view(o, _load_settings(org.settings).whatsapp)
+
+
+def on_gestor_status(
+    db: Session, *, organization_id: UUID, order_id: UUID, created_at, old_status: str, new_status: str
+) -> None:
+    """Pedido do site cancelado em Pedidos → devolve o estoque e a vaga do dia;
+    reaberto depois de cancelado → desconta de novo."""
+    cancelling = new_status == "cancelled" and old_status != "cancelled"
+    reopening = old_status == "cancelled" and new_status != "cancelled"
+    if not (cancelling or reopening):
+        return
+    try:
+        start = created_at.date() if isinstance(created_at, datetime) else date.fromisoformat(str(created_at)[:10])
+    except (TypeError, ValueError):
+        start = date.fromisoformat(today_brt())
+    target = str(order_id)
+    # O pedido em Pedidos nasce no dia do pedido do site ou até 2 dias depois (pagamento).
+    today = date.fromisoformat(today_brt())
+    days: list[str] = []
+    for base in (start, today):
+        for back in (0, 1, 2, -1):
+            d = (base - timedelta(days=back)).isoformat()
+            if d not in days:
+                days.append(d)
+    for day in days:
+        if not any(o.order_id == target for o in _load(db, organization_id, day)):
+            continue
+        box: dict = {}
+
+        def ch(doc: dict) -> None:
+            for x in doc["orders"]:
+                if x.order_id != target:
+                    continue
+                box["pickup_date"] = x.pickup_date
+                if cancelling and x.stock_taken | x.limit_taken:
+                    box["free"] = dict(x.stock_taken)
+                    box["free_slots"] = dict(x.limit_taken)
+                    x.stock_returned = dict(x.stock_taken)
+                    x.stock_taken = {}
+                    x.limit_taken = {}
+                elif reopening and x.stock_returned:
+                    box["retake"] = dict(x.stock_returned)
+                    x.stock_taken = dict(x.stock_returned)
+                    x.stock_returned = {}
+
+        _mutate(db, organization_id, day, ch)
+        if box.get("free"):
+            _release_stock(db, organization_id, box["free"])
+        if box.get("free_slots"):
+            _release_slots(db, organization_id, box["pickup_date"], box["free_slots"])
+        if box.get("retake"):
+            repo = ProductRepository(db)
+            for pid, qty in box["retake"].items():
+                product = repo.get(organization_id, UUID(pid))
+                if product is not None and product.stock_quantity is not None:
+                    product.stock_quantity = max(0, product.stock_quantity - qty)
+            db.commit()
+            _clear_public(db, organization_id)
+        return
 
 
 def sync_recent(db: Session, *, organization_id: UUID) -> int:

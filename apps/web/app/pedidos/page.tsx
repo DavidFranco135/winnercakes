@@ -1113,6 +1113,12 @@ export default function PedidosPage() {
                       </span>
                     </div>
                   </div>
+                  {order.status !== "cancelled" && (order.notes ?? "").includes("📦 Estoque reservado") ? (
+                    <p className="rounded border border-amber-500/40 bg-amber-500/10 px-3 py-1.5 text-xs text-amber-200">
+                      📦 Pedido do site com estoque reservado — se a cliente não vier, cancele o pedido que a
+                      quantidade volta sozinha para o estoque.
+                    </p>
+                  ) : null}
                   <OrderItemsStrip items={order.items ?? []} products={products} />
                   <div className="flex flex-wrap items-center gap-x-5 gap-y-1 text-sm text-neutral-300">
                     <span>
