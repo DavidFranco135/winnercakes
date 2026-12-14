@@ -676,17 +676,20 @@ export default function LojaAdminPage() {
           <ActiveTab.Provider value={tab}>
             <nav
               aria-label="Partes de Minha Loja"
-              className="sticky top-14 z-20 -mx-4 overflow-x-auto border-b border-neutral-800 bg-[var(--background,#1c100c)]/95 px-4 backdrop-blur sm:mx-0 sm:rounded-xl sm:border"
+              className="sticky top-14 z-20 -mx-4 border-b border-neutral-800 bg-[var(--background,#1c100c)]/95 px-3 backdrop-blur sm:mx-0 sm:rounded-xl sm:border"
             >
-              <div className="flex w-max gap-1 py-2">
+              {/* Tudo à vista: no celular 2 fileiras de 3; no computador uma fileira só. */}
+              <div className="grid grid-cols-3 gap-1.5 py-2 lg:grid-cols-6">
                 {TABS.map((t) => (
                   <button
                     key={t.id}
                     type="button"
                     onClick={() => pickTab(t.id)}
                     aria-current={tab === t.id ? "page" : undefined}
-                    className={`whitespace-nowrap rounded-full px-3.5 py-1.5 text-sm transition ${
-                      tab === t.id ? "bg-rose-600 font-semibold text-white" : "text-neutral-300 hover:bg-neutral-800"
+                    className={`flex min-h-[2.75rem] items-center justify-center rounded-xl border px-1.5 py-1.5 text-center text-xs leading-tight transition sm:text-sm ${
+                      tab === t.id
+                        ? "border-rose-600 bg-rose-600 font-semibold text-white"
+                        : "border-neutral-800 text-neutral-300 hover:bg-neutral-800"
                     }`}
                   >
                     {t.label}
