@@ -8,8 +8,8 @@ from src.domain.shared.exceptions import CustomerNotFoundError, OrganizationNotF
 from src.infrastructure.db.models import Customer
 from src.infrastructure.repositories import (
     CustomerRepository,
-    OrganizationRepository,
     OrderRepository,
+    OrganizationRepository,
     ProjectRepository,
     QuoteRepository,
 )
@@ -193,7 +193,9 @@ def public_signup(
     org_id = org.id if isinstance(org.id, UUID) else UUID(str(org.id))
     digits = _digits(phone)
     repo = CustomerRepository(db)
-    existing = next((c for c in repo.list_for_org(org_id) if _same_phone(_digits(c.phone), digits)), None)
+    existing = next(
+        (c for c in repo.list_for_org(org_id) if _same_phone(_digits(c.phone), digits)), None
+    )
     if existing is not None:
         changed = False
         if birth_date and not existing.birth_date:

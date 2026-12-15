@@ -4,6 +4,7 @@ Só duas chamadas: criar a cobrança Pix e consultar se ela foi paga. O "pago"
 vale apenas quando o próprio Mercado Pago diz que a order foi processada e
 creditada — comprovante, print ou aviso do cliente nunca contam.
 """
+
 from dataclasses import dataclass
 
 import requests
@@ -152,9 +153,7 @@ def refund_order(token: str, order_id: str) -> None:
         except ValueError:
             pass
         suffix = f": {detail}" if detail else ""
-        raise PaymentProviderError(
-            f"Mercado Pago recusou a devolução ({res.status_code}){suffix}."
-        )
+        raise PaymentProviderError(f"Mercado Pago recusou a devolução ({res.status_code}){suffix}.")
 
 
 # ---------------------------------------------------------------------------
@@ -183,7 +182,12 @@ def create_checkout(
 ) -> Checkout:
     body: dict = {
         "items": [
-            {"title": title[:120], "quantity": 1, "unit_price": round(amount, 2), "currency_id": "BRL"}
+            {
+                "title": title[:120],
+                "quantity": 1,
+                "unit_price": round(amount, 2),
+                "currency_id": "BRL",
+            }
         ],
         "external_reference": reference,
         "expires": True,

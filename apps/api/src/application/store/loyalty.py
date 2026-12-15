@@ -5,6 +5,7 @@ mínimo) vale 1 selo. Ao juntar `loyalty_goal` selos ela ganha o prêmio; a dona
 marca o resgate no gestor. Os selos são contados na hora a partir dos pedidos
 (não há contador para sair do lugar); só os resgates ficam guardados.
 """
+
 import re
 from datetime import UTC, datetime
 from uuid import UUID
@@ -51,8 +52,14 @@ def _card(total: int, redeemed: int, settings) -> LoyaltyCard:
     # Selos do cartão atual: o que sobra depois dos cartões completos.
     # Com prêmio esperando, o cartão aparece cheio.
     stamps = goal if available else total - earned * goal
-    return LoyaltyCard(stamps=stamps, goal=goal, available=available, redeemed=redeemed, total=total,
-                       reward=settings.loyalty_reward)
+    return LoyaltyCard(
+        stamps=stamps,
+        goal=goal,
+        available=available,
+        redeemed=redeemed,
+        total=total,
+        reward=settings.loyalty_reward,
+    )
 
 
 def _redeemed(db: Session, org_id: UUID) -> dict[str, list[str]]:
@@ -77,7 +84,11 @@ def cards_for_org(db: Session, *, organization_id: UUID) -> dict[str, LoyaltyCar
 
 
 def card_for_customer(db: Session, org_id: UUID, customer_id: UUID, settings) -> LoyaltyCard:
-    total = sum(1 for o in OrderRepository(db).list_for_customer(org_id, customer_id) if _counts(o, settings))
+    total = sum(
+        1
+        for o in OrderRepository(db).list_for_customer(org_id, customer_id)
+        if _counts(o, settings)
+    )
     return _card(total, len(_redeemed(db, org_id).get(str(customer_id), [])), settings)
 
 
@@ -111,7 +122,9 @@ def lookup_public(db: Session, *, slug: str, phone: str, client_key: str) -> Loy
     want = _digits(phone)
     if len(want) < 10:
         raise FestivalOrderError("Confira o WhatsApp com DDD.")
-    customer = next((c for c in CustomerRepository(db).list_for_org(org_id) if _digits(c.phone) == want), None)
+    customer = next(
+        (c for c in CustomerRepository(db).list_for_org(org_id) if _digits(c.phone) == want), None
+    )
     if customer is None:
         return LoyaltyCard(found=False, goal=settings.loyalty_goal, reward=settings.loyalty_reward)
     cid = customer.id if isinstance(customer.id, UUID) else UUID(str(customer.id))

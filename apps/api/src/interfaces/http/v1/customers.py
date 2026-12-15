@@ -1,7 +1,6 @@
-from uuid import UUID
-
 import time
 from collections import deque
+from uuid import UUID
 
 from fastapi import APIRouter, Depends, Request, Response, status
 from sqlalchemy.orm import Session
@@ -17,8 +16,8 @@ from src.interfaces.http.v1.schemas import (
     CustomerHistoryResponse,
     CustomerResponse,
     OrderResponse,
-    PublicSignupRequest,
     ProjectResponse,
+    PublicSignupRequest,
     QuoteResponse,
     UpdateCustomerRequest,
 )

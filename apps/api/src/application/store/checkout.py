@@ -10,13 +10,16 @@ Os pedidos do site ficam num documento por dia (mesmo armazenamento do
 festival, chave "LAAAAMMDD"); o preço vem sempre do catálogo público, nunca do
 navegador.
 """
+
 import re
 import secrets
 from datetime import UTC, date, datetime, timedelta
+from types import SimpleNamespace
 from uuid import UUID
 
 from sqlalchemy.orm import Session
 
+from src.application.customers.use_cases import _valid_birth
 from src.application.festival.use_cases import (
     _check_rate,
     _mp_settings,
@@ -24,7 +27,6 @@ from src.application.festival.use_cases import (
     _safe_return,
     today_brt,
 )
-from src.application.customers.use_cases import _valid_birth
 from src.application.orders.use_cases import (
     _set_status_manually,
     add_order_item,
@@ -37,24 +39,22 @@ from src.infrastructure import mercadopago
 from src.infrastructure.repositories import (
     CustomerRepository,
     FestivalLiveRepository,
+    OrderRepository,
     ProductRepository,
 )
-from types import SimpleNamespace
-
 from src.interfaces.http.v1.schemas import (
+    CouponResult,
     CourierAssign,
     CourierReportRow,
     CourierRoute,
     CourierStop,
+    LiveSiteOrder,
     PickupOption,
     PublicStoreWebOrder,
     StoreCheckoutCreate,
     StoreCheckoutLine,
     StoreWebOrder,
-    LiveSiteOrder,
-    CouponResult,
 )
-from src.infrastructure.repositories import OrderRepository
 
 HOLD_MINUTES = {"pix": 30, "cartao": 40}
 _PAY_LABEL = {"pix": "Pix", "cartao": "Cartão", "local": "Na retirada"}
@@ -95,7 +95,11 @@ def mp_ready(db: Session, organization_id: UUID) -> bool:
 def allowed_methods(settings, mp_ok: bool) -> list[str]:
     if not settings.checkout_enabled:
         return []
-    return [m for m in ("pix", "cartao", "local") if m in settings.checkout_methods and (m == "local" or mp_ok)]
+    return [
+        m
+        for m in ("pix", "cartao", "local")
+        if m in settings.checkout_methods and (m == "local" or mp_ok)
+    ]
 
 
 def pickup_options(settings, today: str) -> list[PickupOption]:
@@ -109,7 +113,11 @@ def pickup_options(settings, today: str) -> list[PickupOption]:
     options: list[PickupOption] = []
     for loc in settings.locations:
         if is_pickup_point(loc):
-            label = f"{loc.name.strip()} – {loc.address.strip()}" if loc.address.strip() else loc.name.strip()
+            label = (
+                f"{loc.name.strip()} – {loc.address.strip()}"
+                if loc.address.strip()
+                else loc.name.strip()
+            )
             options.append(
                 PickupOption(
                     label=label,
@@ -133,7 +141,12 @@ _CLOSED = {"delivered", "completed", "cancelled", "deleted"}
 def stage(status: str, courier_status: str = "") -> str:
     """Status de Pedidos → etapa que a cliente vê (entrega: "saiu" quando o
     entregador sai com o pedido)."""
-    if courier_status == "saiu" and status not in ("delivered", "completed", "cancelled", "deleted"):
+    if courier_status == "saiu" and status not in (
+        "delivered",
+        "completed",
+        "cancelled",
+        "deleted",
+    ):
         return "saiu"
     if status in ("cancelled", "deleted"):
         return "cancelado"
@@ -147,7 +160,12 @@ def stage(status: str, courier_status: str = "") -> str:
 
 
 def _index_put(
-    db: Session, org_id: UUID, gestor_id: str, *, day: str | None = None, status: str | None = None,
+    db: Session,
+    org_id: UUID,
+    gestor_id: str,
+    *,
+    day: str | None = None,
+    status: str | None = None,
     courier: str | None = None,
 ) -> None:
     def fn(current: dict | None):
@@ -188,7 +206,11 @@ def _index(db: Session, org_id: UUID) -> dict:
                 g = repo.get(org_id, UUID(o.order_id))
             except ValueError:
                 g = None
-            found[o.order_id] = {"d": day, "s": g.status if g is not None else "deleted", "t": o.created_at}
+            found[o.order_id] = {
+                "d": day,
+                "s": g.status if g is not None else "deleted",
+                "t": o.created_at,
+            }
 
     def fn(current: dict | None):
         d = dict(current or {})
@@ -322,7 +344,11 @@ def _order_note(o: StoreWebOrder) -> str:
 def _create_gestor_order(db: Session, org_id: UUID, o: StoreWebOrder) -> str:
     """Lança o pedido em Pedidos (com os itens). Pago → status "paid"."""
     customer_id = _find_or_create_customer(
-        db, org_id, o.name, o.phone, o.birth_date,
+        db,
+        org_id,
+        o.name,
+        o.phone,
+        o.birth_date,
         {"bairro": o.zone, "endereco": o.address} if o.fulfillment == "delivery" else None,
     )
     order = create_order(
@@ -349,7 +375,9 @@ def _create_gestor_order(db: Session, org_id: UUID, o: StoreWebOrder) -> str:
             order_id=order_id,
             project_id=None,
             project_version_id=None,
-            description=None if real else (f"{line.name} — {line.choices_text}" if line.choices_text else line.name)[:200],
+            description=None
+            if real
+            else (f"{line.name} — {line.choices_text}" if line.choices_text else line.name)[:200],
             product_id=UUID(line.product_id) if real else None,
             machine_id=None,
             material_id=None,
@@ -359,27 +387,60 @@ def _create_gestor_order(db: Session, org_id: UUID, o: StoreWebOrder) -> str:
         )
     if o.delivery_fee:
         add_order_item(
-            db, organization_id=org_id, order_id=order_id, project_id=None, project_version_id=None,
-            product_id=None, machine_id=None, material_id=None, quantity=1, unit_cost=None,
-            unit_price=o.delivery_fee, description=f"Taxa de entrega ({o.zone})",
+            db,
+            organization_id=org_id,
+            order_id=order_id,
+            project_id=None,
+            project_version_id=None,
+            product_id=None,
+            machine_id=None,
+            material_id=None,
+            quantity=1,
+            unit_cost=None,
+            unit_price=o.delivery_fee,
+            description=f"Taxa de entrega ({o.zone})",
         )
     if o.tier_discount:
         add_order_item(
-            db, organization_id=org_id, order_id=order_id, project_id=None, project_version_id=None,
-            product_id=None, machine_id=None, material_id=None, quantity=1, unit_cost=None,
-            unit_price=-o.tier_discount, description=f"Desconto do pedido ({o.tier_label})",
+            db,
+            organization_id=org_id,
+            order_id=order_id,
+            project_id=None,
+            project_version_id=None,
+            product_id=None,
+            machine_id=None,
+            material_id=None,
+            quantity=1,
+            unit_cost=None,
+            unit_price=-o.tier_discount,
+            description=f"Desconto do pedido ({o.tier_label})",
         )
     if o.discount:
         add_order_item(
-            db, organization_id=org_id, order_id=order_id, project_id=None, project_version_id=None,
-            product_id=None, machine_id=None, material_id=None, quantity=1, unit_cost=None,
-            unit_price=-o.discount, description=f"Cupom {o.coupon}",
+            db,
+            organization_id=org_id,
+            order_id=order_id,
+            project_id=None,
+            project_version_id=None,
+            product_id=None,
+            machine_id=None,
+            material_id=None,
+            quantity=1,
+            unit_cost=None,
+            unit_price=-o.discount,
+            description=f"Cupom {o.coupon}",
         )
     if o.status == "pago":
         fresh = get_order(db, organization_id=org_id, order_id=order_id)
         _set_status_manually(db, fresh, new_status="paid", triggered_by=None)
         db.commit()
-    _index_put(db, org_id, str(order_id), day=_day_from_token(o.token), status="paid" if o.status == "pago" else "order")
+    _index_put(
+        db,
+        org_id,
+        str(order_id),
+        day=_day_from_token(o.token),
+        status="paid" if o.status == "pago" else "order",
+    )
     return str(order_id)
 
 
@@ -414,7 +475,9 @@ def _delivery_option(settings, payload):
     name = " ".join(payload.zone.split()).lower()
     zone = next((z for z in settings.delivery_zones if z.active and z.name.lower() == name), None)
     if zone is None:
-        raise FestivalOrderError("Ainda não entregamos nesse bairro. Escolha outro bairro ou retirada.")
+        raise FestivalOrderError(
+            "Ainda não entregamos nesse bairro. Escolha outro bairro ou retirada."
+        )
     street = " ".join(payload.street.split())
     number = " ".join(payload.number.split())
     if len(street) < 3 or not number:
@@ -428,7 +491,10 @@ def _delivery_option(settings, payload):
     if payload.reference.strip():
         parts.append(f"Ref.: {' '.join(payload.reference.split())}")
     option = PickupOption(
-        label=f"Entrega – {zone.name}", date="", hours=payload.slot, weekdays=settings.delivery_weekdays,
+        label=f"Entrega – {zone.name}",
+        date="",
+        hours=payload.slot,
+        weekdays=settings.delivery_weekdays,
     )
     return zone, " · ".join(parts), option
 
@@ -472,7 +538,9 @@ def _coupon_usage_problem(c, usage: dict, phone: str) -> str | None:
     return None
 
 
-def check_coupon(db: Session, *, slug: str, code: str, phone: str, subtotal: float, client_key: str) -> CouponResult:
+def check_coupon(
+    db: Session, *, slug: str, code: str, phone: str, subtotal: float, client_key: str
+) -> CouponResult:
     org, org_id = _org_for_slug(db, slug)
     _check_rate(f"cupom:{slug}:{client_key}", 30)
     settings = _load_settings(org.settings)
@@ -484,8 +552,13 @@ def check_coupon(db: Session, *, slug: str, code: str, phone: str, subtotal: flo
             raise FestivalOrderError(problem)
     except FestivalOrderError as exc:
         return CouponResult(ok=False, message=str(exc))
-    return CouponResult(ok=True, code=c.code, discount=discount, label=_coupon_label(c),
-                        message=f"Cupom {c.code} aplicado: {_coupon_label(c)}")
+    return CouponResult(
+        ok=True,
+        code=c.code,
+        discount=discount,
+        label=_coupon_label(c),
+        message=f"Cupom {c.code} aplicado: {_coupon_label(c)}",
+    )
 
 
 def _take_coupon(db: Session, org_id: UUID, c, phone: str, *, force_code: str = "") -> None:
@@ -534,7 +607,9 @@ def coupon_usage(db: Session, *, organization_id: UUID) -> dict[str, int]:
     return {k: int(v.get("n", 0)) for k, v in usage.items()}
 
 
-def create(db: Session, *, slug: str, payload: StoreCheckoutCreate, client_key: str) -> PublicStoreWebOrder:
+def create(
+    db: Session, *, slug: str, payload: StoreCheckoutCreate, client_key: str
+) -> PublicStoreWebOrder:
     org, org_id = _org_for_slug(db, slug)
     settings = _load_settings(org.settings)
     mp = _mp_settings(db, org_id)
@@ -561,7 +636,9 @@ def create(db: Session, *, slug: str, payload: StoreCheckoutCreate, client_key: 
         )
     if not option.date:
         if pickup_date in option.blocked_dates:
-            raise FestivalOrderError("Nesse dia tem festival: a retirada é só lá. Escolha outro dia ou o festival.")
+            raise FestivalOrderError(
+                "Nesse dia tem festival: a retirada é só lá. Escolha outro dia ou o festival."
+            )
         if option.weekdays and _weekday(pickup_date) not in option.weekdays:
             days = ", ".join(_WEEKDAY[d] for d in option.weekdays)
             what = "A entrega" if zone else "A retirada nesse local"
@@ -572,20 +649,32 @@ def create(db: Session, *, slug: str, payload: StoreCheckoutCreate, client_key: 
     public = get_public_store(db, slug=slug)
     catalog = {str(p.id): p for p in [*public.products, *public.cake_items]}
     lines: list[StoreCheckoutLine] = []
-    tier_items: list[tuple[float, float, int, bool]] = []  # cheio, com desconto, qtd, fora das promoções
+    tier_items: list[
+        tuple[float, float, int, bool]
+    ] = []  # cheio, com desconto, qtd, fora das promoções
     lead = 0
     for line in payload.lines:
         product = catalog.get(line.product_id)
         if product is None or product.price_on_request or product.price <= 0:
-            raise FestivalOrderError("Um dos produtos não pode ser comprado pelo site. Peça pelo WhatsApp.")
+            raise FestivalOrderError(
+                "Um dos produtos não pode ser comprado pelo site. Peça pelo WhatsApp."
+            )
         extra, text = _apply_choices(product, line.choices)
         unit = round((product.price + extra) * (1 - (product.discount_percent or 0) / 100), 2)
         tier_items.append((product.price + extra, unit, line.qty, bool(product.promo_excluded)))
         lines.append(
-            StoreCheckoutLine(product_id=str(product.id), name=product.name, qty=line.qty, price=unit, choices_text=text)
+            StoreCheckoutLine(
+                product_id=str(product.id),
+                name=product.name,
+                qty=line.qty,
+                price=unit,
+                choices_text=text,
+            )
         )
         lead = max(lead, product.lead_days)
-    min_day = (date.fromisoformat(day) + timedelta(days=max(lead, settings.checkout_min_days))).isoformat()
+    min_day = (
+        date.fromisoformat(day) + timedelta(days=max(lead, settings.checkout_min_days))
+    ).isoformat()
     if pickup_date < min_day:
         raise FestivalOrderError(f"Para esses produtos, a retirada é a partir de {_br(min_day)}.")
     total = round(sum(x.qty * x.price for x in lines), 2)
@@ -607,13 +696,20 @@ def create(db: Session, *, slug: str, payload: StoreCheckoutCreate, client_key: 
         modes = {pid: settings.product_delivery.get(pid) for pid in {x.product_id for x in lines}}
         only_pickup = [x.name for x in lines if modes.get(x.product_id) == "pickup"]
         if only_pickup:
-            raise FestivalOrderError(f"{only_pickup[0]}: esse é só para retirar. Escolha retirada ou tire do pedido.")
+            raise FestivalOrderError(
+                f"{only_pickup[0]}: esse é só para retirar. Escolha retirada ou tire do pedido."
+            )
         fee = zone.fee + (settings.delivery_car_extra if "car" in modes.values() else 0)
         if settings.delivery_free_above and total >= settings.delivery_free_above:
             fee = 0.0
         fee = round(fee, 2)
         total = round(total + fee, 2)
-        extra = {"fulfillment": "delivery", "zone": zone.name, "address": address, "delivery_fee": fee}
+        extra = {
+            "fulfillment": "delivery",
+            "zone": zone.name,
+            "address": address,
+            "delivery_fee": fee,
+        }
     if tier_discount:
         extra = {**extra, "tier_discount": tier_discount, "tier_label": tier_label}
 
@@ -625,7 +721,9 @@ def create(db: Session, *, slug: str, payload: StoreCheckoutCreate, client_key: 
         if cap:
             key = f"__entrega__|{option.hours}"
             limits[key] = cap
-            slot_lines.append(SimpleNamespace(product_id=key, qty=1, name=f"Entrega {option.hours}"))
+            slot_lines.append(
+                SimpleNamespace(product_id=key, qty=1, name=f"Entrega {option.hours}")
+            )
     if coupon is not None:
         _take_coupon(db, org_id, coupon, phone)
     code = coupon.code if coupon is not None else ""
@@ -642,8 +740,23 @@ def create(db: Session, *, slug: str, payload: StoreCheckoutCreate, client_key: 
         raise
     try:
         return _create_order(
-            db, org, org_id, slug, settings, payload, option, pickup_date, lines, total, phone, mp, taken, slots,
-            coupon=code, discount=discount, extra=extra,
+            db,
+            org,
+            org_id,
+            slug,
+            settings,
+            payload,
+            option,
+            pickup_date,
+            lines,
+            total,
+            phone,
+            mp,
+            taken,
+            slots,
+            coupon=code,
+            discount=discount,
+            extra=extra,
         )
     except Exception:
         _release_stock(db, org_id, taken)
@@ -663,7 +776,9 @@ def _apply_choices(product, choices: dict[str, list[str]]) -> tuple[float, str]:
         picked = list(dict.fromkeys(choices.get(g.id, [])))
         by_id = {o.id: o for o in g.options}
         if any(pid not in by_id for pid in picked):
-            raise FestivalOrderError(f"{product.name}: uma opção de “{g.title}” não está mais disponível.")
+            raise FestivalOrderError(
+                f"{product.name}: uma opção de “{g.title}” não está mais disponível."
+            )
         if len(picked) < g.min or len(picked) > g.max:
             need = f"{g.min}" if g.min == g.max else f"de {g.min} a {g.max}"
             raise FestivalOrderError(f"{product.name}: em “{g.title}” escolha {need}.")
@@ -677,7 +792,9 @@ def _slot_key(pickup_date: str) -> str:
     return "K" + pickup_date.replace("-", "")
 
 
-def _take_slots(db: Session, org_id: UUID, pickup_date: str, lines, limits: dict[str, int]) -> dict[str, int]:
+def _take_slots(
+    db: Session, org_id: UUID, pickup_date: str, lines, limits: dict[str, int]
+) -> dict[str, int]:
     """Limite de unidades por dia de retirada (ex.: 5 kits por dia)."""
     want: dict[str, int] = {}
     names: dict[str, str] = {}
@@ -769,8 +886,25 @@ def _clear_public(db: Session, org_id: UUID) -> None:
     store_use_cases._public_cache.clear()
 
 
-def _create_order(db, org, org_id, slug, settings, payload, option, pickup_date, lines, total, phone, mp, taken, slots,
-                  coupon: str = "", discount: float = 0.0, extra: dict | None = None):
+def _create_order(
+    db,
+    org,
+    org_id,
+    slug,
+    settings,
+    payload,
+    option,
+    pickup_date,
+    lines,
+    total,
+    phone,
+    mp,
+    taken,
+    slots,
+    coupon: str = "",
+    discount: float = 0.0,
+    extra: dict | None = None,
+):
     day = today_brt()
     now = datetime.now(UTC)
     order_id = secrets.token_hex(12)
@@ -834,7 +968,9 @@ def _create_order(db, org, org_id, slug, settings, payload, option, pickup_date,
                 amount=total,
                 title=f"{org.name} - Pedido {order.code}",
                 return_url=_safe_return(payload.return_url, token),
-                expires_at=datetime.fromisoformat(order.hold_until).isoformat(timespec="milliseconds"),
+                expires_at=datetime.fromisoformat(order.hold_until).isoformat(
+                    timespec="milliseconds"
+                ),
                 idempotency_key=order.id,
                 test_mode=test_mode,
             )
@@ -1007,13 +1143,19 @@ def cancel_public(db: Session, *, slug: str, token: str) -> PublicStoreWebOrder:
     return _view(o, _load_settings(org.settings).whatsapp)
 
 
-def _find_by_gestor(db: Session, org_id: UUID, gestor_id: str, created_at) -> tuple[str, StoreWebOrder] | None:
+def _find_by_gestor(
+    db: Session, org_id: UUID, gestor_id: str, created_at
+) -> tuple[str, StoreWebOrder] | None:
     idx = (FestivalLiveRepository(db).get(org_id, _IDX) or {}).get("m", {})
     days: list[str] = []
     if gestor_id in idx and idx[gestor_id].get("d"):
         days.append(idx[gestor_id]["d"])
     try:
-        start = created_at.date() if isinstance(created_at, datetime) else date.fromisoformat(str(created_at)[:10])
+        start = (
+            created_at.date()
+            if isinstance(created_at, datetime)
+            else date.fromisoformat(str(created_at)[:10])
+        )
     except (TypeError, ValueError):
         start = date.fromisoformat(today_brt())
     today = date.fromisoformat(today_brt())
@@ -1031,7 +1173,13 @@ def _find_by_gestor(db: Session, org_id: UUID, gestor_id: str, created_at) -> tu
 
 
 def on_gestor_status(
-    db: Session, *, organization_id: UUID, order_id: UUID, created_at, old_status: str, new_status: str
+    db: Session,
+    *,
+    organization_id: UUID,
+    order_id: UUID,
+    created_at,
+    old_status: str,
+    new_status: str,
 ) -> None:
     """Pedido do site mudou de status em Pedidos (ou foi excluído):
     - atualiza o índice do painel ao vivo e o que a cliente vê;
@@ -1043,7 +1191,10 @@ def on_gestor_status(
         return
     day, _ = hit
     _index_put(db, organization_id, target, day=day, status=new_status)
-    cancelling = new_status in ("cancelled", "deleted") and old_status not in ("cancelled", "deleted")
+    cancelling = new_status in ("cancelled", "deleted") and old_status not in (
+        "cancelled",
+        "deleted",
+    )
     reopening = old_status == "cancelled" and new_status not in ("cancelled", "deleted")
     box: dict = {}
 
@@ -1101,7 +1252,8 @@ def live_orders(db: Session, *, organization_id: UUID) -> list[LiveSiteOrder]:
     idx = _index(db, organization_id)
     recent = (datetime.now(UTC) - timedelta(hours=12)).isoformat()
     wanted = {
-        gid: e for gid, e in idx.items()
+        gid: e
+        for gid, e in idx.items()
         if e.get("s") != "deleted" and (e.get("s") not in _CLOSED or e.get("t", "") >= recent)
     }
     docs: dict[str, list[StoreWebOrder]] = {}
@@ -1118,12 +1270,31 @@ def live_orders(db: Session, *, organization_id: UUID) -> list[LiveSiteOrder]:
         st = e.get("s", "order")
         out.append(
             LiveSiteOrder(
-                order_id=gid, status=st, stage=stage(st, o.courier_status), code=o.code, token=o.token, name=o.name,
-                phone=o.phone, lines=o.lines, total=o.total, payment=o.payment, paid=o.status == "pago",
-                pickup=o.pickup, pickup_date=o.pickup_date, pickup_hours=o.pickup_hours, notes=o.notes,
-                created_at=o.created_at, coupon=o.coupon, discount=o.discount,
-                fulfillment=o.fulfillment, zone=o.zone, address=o.address, delivery_fee=o.delivery_fee,
-                courier_id=o.courier_id, courier_status=o.courier_status, tracking_url=o.tracking_url,
+                order_id=gid,
+                status=st,
+                stage=stage(st, o.courier_status),
+                code=o.code,
+                token=o.token,
+                name=o.name,
+                phone=o.phone,
+                lines=o.lines,
+                total=o.total,
+                payment=o.payment,
+                paid=o.status == "pago",
+                pickup=o.pickup,
+                pickup_date=o.pickup_date,
+                pickup_hours=o.pickup_hours,
+                notes=o.notes,
+                created_at=o.created_at,
+                coupon=o.coupon,
+                discount=o.discount,
+                fulfillment=o.fulfillment,
+                zone=o.zone,
+                address=o.address,
+                delivery_fee=o.delivery_fee,
+                courier_id=o.courier_id,
+                courier_status=o.courier_status,
+                tracking_url=o.tracking_url,
                 app_name=o.app_name,
             )
         )
@@ -1149,7 +1320,9 @@ def sync_recent(db: Session, *, organization_id: UUID) -> int:
 # ---------------------------------------------------------------- entregadores
 
 
-def assign_courier(db: Session, *, organization_id: UUID, order_id: UUID, payload: CourierAssign) -> LiveSiteOrder:
+def assign_courier(
+    db: Session, *, organization_id: UUID, order_id: UUID, payload: CourierAssign
+) -> LiveSiteOrder:
     """Pedidos ao vivo: manda o pedido de entrega para um entregador (ou app)."""
     settings = _load_settings(_org_settings(db, organization_id))
     cid = payload.courier_id.strip()
@@ -1174,7 +1347,9 @@ def assign_courier(db: Session, *, organization_id: UUID, order_id: UUID, payloa
 
     _mutate(db, organization_id, day, ch)
     _index_put(db, organization_id, str(order_id), day=day, courier=cid)
-    return next(x for x in live_orders(db, organization_id=organization_id) if x.order_id == str(order_id))
+    return next(
+        x for x in live_orders(db, organization_id=organization_id) if x.order_id == str(order_id)
+    )
 
 
 def _org_settings(db: Session, org_id: UUID):
@@ -1193,11 +1368,21 @@ def _courier_by_key(settings, key: str):
 
 def _stop(o: StoreWebOrder, gid: str) -> CourierStop:
     return CourierStop(
-        order_id=gid, code=o.code, name=o.name, phone=o.phone, address=o.address, zone=o.zone,
-        date=o.pickup_date, slot=o.pickup_hours,
-        lines=[f"{x.qty}× {x.name}" + (f" ({x.choices_text})" if x.choices_text else "") for x in o.lines],
+        order_id=gid,
+        code=o.code,
+        name=o.name,
+        phone=o.phone,
+        address=o.address,
+        zone=o.zone,
+        date=o.pickup_date,
+        slot=o.pickup_hours,
+        lines=[
+            f"{x.qty}× {x.name}" + (f" ({x.choices_text})" if x.choices_text else "")
+            for x in o.lines
+        ],
         to_collect=o.total if o.status == "a_pagar" else 0.0,
-        status=o.courier_status or "assigned", notes=o.notes,
+        status=o.courier_status or "assigned",
+        notes=o.notes,
     )
 
 
@@ -1224,9 +1409,15 @@ def courier_route(db: Session, *, slug: str, key: str) -> CourierRoute:
         if o is not None and o.courier_id == courier.id:
             stops.append(_stop(o, gid))
     stops.sort(key=lambda x: (x.status == "entregue", x.date, x.slot, x.code))
-    pickup = next((loc.address for loc in settings.locations if is_pickup_point(loc) and loc.address), "")
-    return CourierRoute(name=courier.name.split()[0], shop=settings.display_name or org.name, pickup_address=pickup,
-                        stops=stops)
+    pickup = next(
+        (loc.address for loc in settings.locations if is_pickup_point(loc) and loc.address), ""
+    )
+    return CourierRoute(
+        name=courier.name.split()[0],
+        shop=settings.display_name or org.name,
+        pickup_address=pickup,
+        stops=stops,
+    )
 
 
 def courier_action(db: Session, *, slug: str, key: str, order_id: str, action: str) -> CourierRoute:
@@ -1248,6 +1439,7 @@ def courier_action(db: Session, *, slug: str, key: str, order_id: str, action: s
     if g.status in ("cancelled",):
         raise FestivalOrderError("Esse pedido foi cancelado pela loja.")
     if action == "saiu":
+
         def ch(doc: dict) -> None:
             for x in doc["orders"]:
                 if x.order_id == order_id and x.courier_status != "entregue":
@@ -1266,15 +1458,31 @@ def courier_action(db: Session, *, slug: str, key: str, order_id: str, action: s
 
         _mutate(db, org_id, day, ch2)
         if to_collect:  # recebeu na entrega: lança como pago (vai para o Financeiro)
-            update_order(db, organization_id=org_id, order_id=g.id, customer_id=None, notes=None, status="paid")
+            update_order(
+                db,
+                organization_id=org_id,
+                order_id=g.id,
+                customer_id=None,
+                notes=None,
+                status="paid",
+            )
         if g.status not in ("delivered", "completed"):
-            update_order(db, organization_id=org_id, order_id=g.id, customer_id=None, notes=None, status="delivered")
+            update_order(
+                db,
+                organization_id=org_id,
+                order_id=g.id,
+                customer_id=None,
+                notes=None,
+                status="delivered",
+            )
     else:
         raise FestivalOrderError("Ação inválida.")
     return courier_route(db, slug=slug, key=key)
 
 
-def courier_report(db: Session, *, organization_id: UUID, start: str, end: str) -> list[CourierReportRow]:
+def courier_report(
+    db: Session, *, organization_id: UUID, start: str, end: str
+) -> list[CourierReportRow]:
     """Acerto: entregas feitas por entregador entre as datas (data da entrega)."""
     settings = _load_settings(_org_settings(db, organization_id))
     names = {c.id: c for c in settings.couriers}
@@ -1294,12 +1502,22 @@ def courier_report(db: Session, *, organization_id: UUID, start: str, end: str) 
         if o is None or o.courier_id != cid or not (start <= o.pickup_date <= end):
             continue
         c = names.get(cid)
-        row = rows.setdefault(cid, CourierReportRow(
-            courier_id=cid, name=c.name if c else "Entregador removido", pix=c.pix if c else "",
-            deliveries=0, to_pay=0, collected=0, orders=[],
-        ))
+        row = rows.setdefault(
+            cid,
+            CourierReportRow(
+                courier_id=cid,
+                name=c.name if c else "Entregador removido",
+                pix=c.pix if c else "",
+                deliveries=0,
+                to_pay=0,
+                collected=0,
+                orders=[],
+            ),
+        )
         row.deliveries += 1
-        row.to_pay = round(row.to_pay + ((c.pay_per_delivery if c and c.pay_per_delivery else o.delivery_fee)), 2)
+        row.to_pay = round(
+            row.to_pay + (c.pay_per_delivery if c and c.pay_per_delivery else o.delivery_fee), 2
+        )
         row.collected = round(row.collected + o.collected, 2)
         row.orders.append(o.code)
     return sorted(rows.values(), key=lambda x: x.name)

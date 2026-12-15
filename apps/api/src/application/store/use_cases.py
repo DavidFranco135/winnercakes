@@ -40,9 +40,7 @@ def get_store_settings(db: Session, *, organization_id: UUID) -> StoreAdminRespo
     org = OrganizationRepository(db).get_by_id(organization_id)
     if org is None:
         raise OrganizationNotFoundError(str(organization_id))
-    return StoreAdminResponse(
-        slug=org.slug, name=org.name, settings=_load_settings(org.settings)
-    )
+    return StoreAdminResponse(slug=org.slug, name=org.name, settings=_load_settings(org.settings))
 
 
 def save_store_settings(
@@ -98,7 +96,15 @@ def _public_groups(groups) -> list:
     for g in groups:
         options = [o for o in g.options if o.available]
         if options:
-            out.append(g.model_copy(update={"options": options, "max": min(g.max, len(options)), "min": min(g.min, len(options))}))
+            out.append(
+                g.model_copy(
+                    update={
+                        "options": options,
+                        "max": min(g.max, len(options)),
+                        "min": min(g.min, len(options)),
+                    }
+                )
+            )
     return out
 
 
@@ -150,8 +156,13 @@ def cake_items(settings) -> list[PublicProduct]:
     groups = (
         [
             ProductOptionGroup(
-                id="sabor", title="Sabor do bolo", min=1, max=1,
-                options=[ProductOption(id=_slug(n), name=n, price=0, available=True) for n in flavors][:60],
+                id="sabor",
+                title="Sabor do bolo",
+                min=1,
+                max=1,
+                options=[
+                    ProductOption(id=_slug(n), name=n, price=0, available=True) for n in flavors
+                ][:60],
             )
         ]
         if flavors
@@ -218,9 +229,7 @@ def get_public_store(db: Session, *, slug: str) -> PublicStoreResponse:
     visible_ids = {str(p.id) for p in visible_products}
     # Destaques visíveis na ordem escolhida pelo lojista (sem repetidos).
     featured_ordered = [
-        pid
-        for pid in dict.fromkeys(settings.featured_product_ids)
-        if pid in visible_ids
+        pid for pid in dict.fromkeys(settings.featured_product_ids) if pid in visible_ids
     ]
     on_request = set(settings.price_on_request_product_ids)
     named_categories = [c for c in settings.categories if c.name.strip()]

@@ -5,6 +5,7 @@ preparadas, fatias vendidas e a lista de vendas). Cada alteração passa por
 `FestivalLiveRepository.update`, que lê e grava de uma vez só — o estoque
 nunca fica negativo, mesmo com dois tablets vendendo juntos.
 """
+
 import math
 import re
 import secrets
@@ -312,9 +313,7 @@ def create_sale(
     return _mutate(db, organization_id, day, change)
 
 
-def cancel_sale(
-    db: Session, *, organization_id: UUID, day: str, sale_id: str
-) -> FestivalLiveState:
+def cancel_sale(db: Session, *, organization_id: UUID, day: str, sale_id: str) -> FestivalLiveState:
     def change(state: FestivalLiveState) -> None:
         sale = next((s for s in state.sales if s.id == sale_id), None)
         if sale is None:
@@ -516,7 +515,9 @@ def create_online_order(
     mp = _mp_settings(db, org_id)
     payment = payload.payment
     if payment != "local" and not mp.get("access_token"):
-        raise FestivalOrderError("O pagamento pelo site não está ligado. Escolha pagar na retirada.")
+        raise FestivalOrderError(
+            "O pagamento pelo site não está ligado. Escolha pagar na retirada."
+        )
     _check_rate(f"{slug}:{client_key}")
     pickups = _pickup_options(org, today_brt())
     pickup = " ".join(payload.pickup.split())
@@ -569,9 +570,7 @@ def create_online_order(
                     "Escolha só a quantidade: o sabor você escolhe na vitrine."
                 )
             wanted[line.item_id] = wanted.get(line.item_id, 0) + line.qty
-        slices = sum(
-            q for i, q in wanted.items() if _is_credit(i) or items[i].kind == "fatia"
-        )
+        slices = sum(q for i, q in wanted.items() if _is_credit(i) or items[i].kind == "fatia")
         if slices > state.max_per_order:
             raise FestivalOrderError(f"Máximo de {state.max_per_order} fatias por pedido.")
         held = _held(state, now)
@@ -645,9 +644,9 @@ def create_online_order(
                 amount=order.total,
                 title=f"{org.name} - Pedido {order.code}",
                 return_url=_safe_return(payload.return_url, token),
-                expires_at=datetime.fromisoformat(order.hold_until).astimezone(_BRT).isoformat(
-                    timespec="milliseconds"
-                ),
+                expires_at=datetime.fromisoformat(order.hold_until)
+                .astimezone(_BRT)
+                .isoformat(timespec="milliseconds"),
                 idempotency_key=order.id,
                 test_mode=test_mode,
             )
@@ -802,6 +801,7 @@ def cancel_public_order(db: Session, *, slug: str, token: str) -> PublicFestival
     if order is None:
         raise FestivalOrderError("Pedido não encontrado.")
     if order.status == "a_pagar":
+
         def cancel_local(st: FestivalLiveState) -> None:
             for o in st.orders:
                 if o.id == order.id and o.status == "a_pagar":
@@ -853,9 +853,7 @@ def redeem(
         )
     if order is None:
         digits = re.sub(r"\D", "", raw)
-        order = next(
-            (o for o in state.orders if digits and o.code.split("-")[-1] == digits), None
-        )
+        order = next((o for o in state.orders if digits and o.code.split("-")[-1] == digits), None)
     if order is None:
         return FestivalRedeemResult(result="nao_encontrado", message="Ticket não encontrado.")
     order = _sync_order(db, organization_id, day, order, force=True)
@@ -952,7 +950,8 @@ def refund_order(
         raise FestivalOrderError("Pedido não encontrado.")
     if order.status not in ("pago", "pago_sem_estoque"):
         raise FestivalOrderError(
-            "Esse pedido já foi retirado." if order.status == "retirado"
+            "Esse pedido já foi retirado."
+            if order.status == "retirado"
             else "Só dá para devolver pedido pago e ainda não retirado."
         )
     mp = _mp_settings(db, organization_id)

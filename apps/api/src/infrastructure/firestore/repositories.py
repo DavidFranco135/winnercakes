@@ -30,6 +30,7 @@ that includes the organization id, so every such method gains an
 import-path swap for use_cases.py, which already has `organization_id` on
 hand at every call site regardless.
 """
+
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, date, datetime
 from uuid import UUID
@@ -393,9 +394,7 @@ class CustomerRepository:
             .order_by("created_at", direction="DESCENDING")
             .stream()
         )
-        return [
-            self.session.hydrate(Customer, s.id, s.to_dict(), s.reference) for s in snaps
-        ]
+        return [self.session.hydrate(Customer, s.id, s.to_dict(), s.reference) for s in snaps]
 
     def create(
         self,
@@ -568,9 +567,7 @@ class ProductMaterialRepository:
             .collection("materials")
         )
 
-    def list_for_product(
-        self, organization_id: UUID, product_id: UUID
-    ) -> list[ProductMaterial]:
+    def list_for_product(self, organization_id: UUID, product_id: UUID) -> list[ProductMaterial]:
         snaps = self._collection(organization_id, product_id).stream()
         return [
             self.session.hydrate(ProductMaterial, s.id, s.to_dict(), s.reference) for s in snaps
@@ -593,8 +590,7 @@ class ProductMaterialRepository:
             fetched = list(pool.map(fetch, product_ids))
         return {
             pid: [
-                self.session.hydrate(ProductMaterial, s.id, s.to_dict(), s.reference)
-                for s in snaps
+                self.session.hydrate(ProductMaterial, s.id, s.to_dict(), s.reference) for s in snaps
             ]
             for pid, snaps in fetched
         }
@@ -637,9 +633,7 @@ class InventoryItemRepository:
             .order_by("created_at")
             .stream()
         )
-        return [
-            self.session.hydrate(InventoryItem, s.id, s.to_dict(), s.reference) for s in snaps
-        ]
+        return [self.session.hydrate(InventoryItem, s.id, s.to_dict(), s.reference) for s in snaps]
 
     def soft_delete(self, item: InventoryItem) -> None:
         item.deleted_at = datetime.now(UTC)
@@ -1183,17 +1177,13 @@ class ProjectVersionRepository:
             return None
         return self.session.hydrate(ProjectVersion, snap.id, snap.to_dict(), doc_ref)
 
-    def list_for_project(
-        self, organization_id: UUID, project_id: UUID
-    ) -> list[ProjectVersion]:
+    def list_for_project(self, organization_id: UUID, project_id: UUID) -> list[ProjectVersion]:
         snaps = (
             self._collection(organization_id, project_id)
             .order_by("version_number", direction="DESCENDING")
             .stream()
         )
-        return [
-            self.session.hydrate(ProjectVersion, s.id, s.to_dict(), s.reference) for s in snaps
-        ]
+        return [self.session.hydrate(ProjectVersion, s.id, s.to_dict(), s.reference) for s in snaps]
 
     def next_version_number(self, organization_id: UUID, project_id: UUID) -> int:
         versions = self.list_for_project(organization_id, project_id)
@@ -1252,9 +1242,7 @@ class FileAssetRepository:
         )
         return sum((s.to_dict().get("size_bytes") or 0) for s in snaps)
 
-    def list_for_version(
-        self, organization_id: UUID, project_version_id: UUID
-    ) -> list[FileAsset]:
+    def list_for_version(self, organization_id: UUID, project_version_id: UUID) -> list[FileAsset]:
         snaps = (
             self._collection(organization_id)
             .where(filter=FieldFilter("project_version_id", "==", str(project_version_id)))
@@ -1517,9 +1505,7 @@ class BillingEventRepository:
             .order_by("received_at", direction="DESCENDING")
             .stream()
         )
-        return [
-            self.session.hydrate(BillingEvent, s.id, s.to_dict(), s.reference) for s in snaps
-        ]
+        return [self.session.hydrate(BillingEvent, s.id, s.to_dict(), s.reference) for s in snaps]
 
     def create(
         self,
@@ -1549,7 +1535,6 @@ class BillingEventRepository:
         event.status = "processed"
         event.processed_at = datetime.now(UTC)
         self.session.flush()
-
 
 
 class StoreVisitRepository:
@@ -1658,7 +1643,11 @@ class StoreVisitRepository:
 
     def reset(self, organization_id: UUID) -> None:
         """Zera o contador: apaga visitas por dia, produtos vistos e presença."""
-        for col in (self._days(organization_id), self._product_days(organization_id), self._visitors(organization_id)):
+        for col in (
+            self._days(organization_id),
+            self._product_days(organization_id),
+            self._visitors(organization_id),
+        ):
             while True:
                 snaps = list(col.limit(400).stream())
                 if not snaps:

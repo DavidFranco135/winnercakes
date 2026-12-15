@@ -67,7 +67,12 @@ def list_orders(organization_id: UUID, db: Session = Depends(get_db)) -> list[Or
     for order in orders:
         response = OrderResponse.model_validate(order)
         response.items = [
-            OrderItemBrief(product_id=i.product_id, quantity=i.quantity, unit_price=i.unit_price, description=getattr(i, "description", None))
+            OrderItemBrief(
+                product_id=i.product_id,
+                quantity=i.quantity,
+                unit_price=i.unit_price,
+                description=getattr(i, "description", None),
+            )
             for i in items_by_order.get(order.id, [])
         ]
         responses.append(response)

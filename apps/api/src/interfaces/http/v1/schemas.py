@@ -341,7 +341,6 @@ class CreateQuoteRequest(BaseModel):
         return self
 
 
-
 class UpdateQuoteRequest(BaseModel):
     piece_name: str | None = Field(default=None, max_length=200)
     printer_name: str | None = Field(default=None, max_length=200)
@@ -889,9 +888,19 @@ _DEFAULT_LOCATIONS = [
 _DEFAULT_FESTIVALS = [
     {"date": d, "place": "Festival Bay Market - NIT", "time": "a partir das 13h"}
     for d in (
-        "2026-11-13", "2026-11-16", "2026-11-18", "2026-11-25", "2026-11-27",
-        "2026-12-02", "2026-12-04", "2026-12-09", "2026-12-11",
-        "2026-12-16", "2026-12-18", "2026-12-21", "2026-12-23",
+        "2026-11-13",
+        "2026-11-16",
+        "2026-11-18",
+        "2026-11-25",
+        "2026-11-27",
+        "2026-12-02",
+        "2026-12-04",
+        "2026-12-09",
+        "2026-12-11",
+        "2026-12-16",
+        "2026-12-18",
+        "2026-12-21",
+        "2026-12-23",
     )
 ] + [
     {
@@ -1132,7 +1141,9 @@ class StoreSettings(BaseModel):
     def _only_instagram_links(cls, value: list[str]) -> list[str]:
         import re
 
-        pattern = re.compile(r"^https://(www\.)?instagram\.com/([A-Za-z0-9_.]+/)?(reel|reels|p|tv)/[A-Za-z0-9_-]+")
+        pattern = re.compile(
+            r"^https://(www\.)?instagram\.com/([A-Za-z0-9_.]+/)?(reel|reels|p|tv)/[A-Za-z0-9_-]+"
+        )
         cleaned = [link.strip() for link in value if link.strip()]
         for link in cleaned:
             if len(link) > 300 or not pattern.match(link):
@@ -1258,9 +1269,15 @@ class StoreSettings(BaseModel):
     delivery_free_above: float = Field(default=0, ge=0, le=100_000)  # 0 = nunca grátis
     delivery_weekdays: list[int] = Field(default_factory=lambda: [2, 3, 4, 5, 6], max_length=7)
     delivery_slots: list[DeliverySlot] = Field(
-        default_factory=lambda: [DeliverySlot(label="10h às 13h"), DeliverySlot(label="14h às 18h")], max_length=12
+        default_factory=lambda: [
+            DeliverySlot(label="10h às 13h"),
+            DeliverySlot(label="14h às 18h"),
+        ],
+        max_length=12,
     )
-    delivery_car_extra: float = Field(default=0, ge=0, le=1000)  # a mais quando o pedido só vai de carro
+    delivery_car_extra: float = Field(
+        default=0, ge=0, le=1000
+    )  # a mais quando o pedido só vai de carro
     # Por produto: "car" = só entrega de carro; "pickup" = só retirada.
     product_delivery: dict[str, Literal["car", "pickup"]] = Field(default_factory=dict)
     couriers: list[Courier] = Field(default_factory=list, max_length=40)
@@ -1270,7 +1287,9 @@ class StoreSettings(BaseModel):
     loyalty_goal: int = Field(default=10, ge=2, le=50)
     loyalty_reward: str = Field(default="1 fatia de bolo grátis", max_length=80)
     loyalty_min_total: float = Field(default=0, ge=0, le=100_000)
-    loyalty_start: str = Field(default="", pattern=r"^(\d{4}-\d{2}-\d{2})?$")  # conta pedidos a partir de
+    loyalty_start: str = Field(
+        default="", pattern=r"^(\d{4}-\d{2}-\d{2})?$"
+    )  # conta pedidos a partir de
     gallery: list[StoreGalleryPhoto] = Field(
         default_factory=lambda: [StoreGalleryPhoto(url=u, caption=c) for u, c in _DEFAULT_GALLERY],
         max_length=30,
@@ -1278,7 +1297,9 @@ class StoreSettings(BaseModel):
 
     @field_validator("product_builders")
     @classmethod
-    def _valid_builders(cls, value: dict[str, list[ProductOptionGroup]]) -> dict[str, list[ProductOptionGroup]]:
+    def _valid_builders(
+        cls, value: dict[str, list[ProductOptionGroup]]
+    ) -> dict[str, list[ProductOptionGroup]]:
         if len(value) > 200:
             raise ValueError("Montagem em produtos demais.")
         out = {}
@@ -1322,7 +1343,11 @@ class StoreSettings(BaseModel):
     @field_validator("product_lead_days", "product_daily_limit")
     @classmethod
     def _valid_product_ints(cls, value: dict[str, int]) -> dict[str, int]:
-        return {str(k)[:64]: max(0, min(365, int(v))) for k, v in list(value.items())[:300] if int(v) > 0}
+        return {
+            str(k)[:64]: max(0, min(365, int(v)))
+            for k, v in list(value.items())[:300]
+            if int(v) > 0
+        }
 
     @field_validator("product_discounts")
     @classmethod
@@ -1824,7 +1849,13 @@ class FestivalSale(BaseModel):
 
 
 OnlineOrderStatus = Literal[
-    "aguardando", "pago", "retirado", "expirado", "cancelado", "pago_sem_estoque", "devolvido",
+    "aguardando",
+    "pago",
+    "retirado",
+    "expirado",
+    "cancelado",
+    "pago_sem_estoque",
+    "devolvido",
     "a_pagar",  # paga no balcão ao retirar (não segura fatias)
 ]
 PayMethod = Literal["pix", "cartao", "local"]
@@ -1941,8 +1972,14 @@ class FestivalRedeemRequest(BaseModel):
 
 class FestivalRedeemResult(BaseModel):
     result: Literal[
-        "entregar", "escolher", "ja_retirado", "nao_pago", "nao_encontrado", "sem_estoque",
-        "devolvido", "cobrar",
+        "entregar",
+        "escolher",
+        "ja_retirado",
+        "nao_pago",
+        "nao_encontrado",
+        "sem_estoque",
+        "devolvido",
+        "cobrar",
     ]
     message: str
     order: FestivalOnlineOrder | None = None
